@@ -15,7 +15,7 @@ by the cup product and by π₁ (see `examples/cup_pi1_and_zigzag.py`).
 
 The mathematics is described in the preprint
 [*A data structure for quotient flag complexes*](https://arxiv.org/abs/2609.32733)
-by Konstantin Sorokin, Aleksandr Levin, Maxim Beketov and Anton Ayzenberg.
+by **Konstantin Sorokin** (main contributor), Aleksandr Levin, Maxim Beketov and Anton Ayzenberg.
 
 ## Installation
 
