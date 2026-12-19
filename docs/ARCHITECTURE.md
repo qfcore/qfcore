@@ -26,6 +26,12 @@ extensions and the license files.
   package with psutil, pandas and matplotlib blocked from import.
 - `ci/install_boost_headers.sh` installs a pinned Boost release for the wheel
   builds.
+- `reproducibility/` contains the standalone Skeleton-Blocker driver, manifest
+  runner, historical measurements and independent mathematical controls.
+- `tests_bench/` tests benchmark failure handling and resume. These tests and
+  the companion are Git repository materials, outside the core PyPI artifacts.
+- `tools/star_locality.py` and `tools/plot_star_locality.py` reproduce the
+  closed-star experiment and its plot from a new run.
 
 Compiled binaries, build outputs and files written by the examples are ignored
 by Git.

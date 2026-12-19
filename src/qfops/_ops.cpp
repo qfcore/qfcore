@@ -26,7 +26,7 @@ qf::CPtr gc(py::handle h) {
     return get<qf::ChainComplex>(h, "qfcore.ChainComplex.v3");
 }
 qf::TPtr gt(py::handle h) {
-    return get<qf::QFTree>(h, "qfcore.QFTree.v4");
+    return get<qf::QFTree>(h, "qfcore.QFTree.v5");
 }
 template <class T>
 std::vector<T> av(py::array_t<T, py::array::c_style> x) {

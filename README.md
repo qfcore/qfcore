@@ -15,7 +15,7 @@ by the cup product and by π₁ (see `examples/cup_pi1_and_zigzag.py`).
 
 The mathematics is described in the preprint
 [*A data structure for quotient flag complexes*](https://arxiv.org/abs/2609.32733)
-by **Konstantin Sorokin** (main contributor), Aleksandr Levin, Maxim Beketov and Anton Ayzenberg.
+by Konstantin Sorokin, Aleksandr Levin, Maxim Beketov and Anton Ayzenberg.
 
 ## Installation
 
@@ -23,9 +23,12 @@ by **Konstantin Sorokin** (main contributor), Aleksandr Levin, Maxim Beketov and
 python -m pip install qfcore
 ```
 
-Python 3.10 or newer is required; the only runtime dependency is NumPy. Wheels
-are built for CPython 3.10–3.14 on Linux (x86_64, aarch64) and macOS (x86_64,
-arm64). Native Windows is not supported; use WSL2.
+Python 3.10 or newer is required; the only runtime dependency is NumPy. The
+release workflow targets CPython 3.10–3.14 on Linux (x86_64, aarch64) and macOS
+(x86_64, arm64). Each platform needs its own wheel. The local 1.3.0 kit currently
+contains the tested CPython 3.13 macOS arm64 wheel; the other targets need their
+CI builds before their wheels are available. Native Windows is not a release
+target; use WSL2. See [Unix builds and the portable Git bundle](docs/UNIX_RELEASE.md).
 
 Building from source requires a C++17 compiler, the Python development headers
 and the Boost headers (Boost 1.71 or newer). On Debian/Ubuntu:
@@ -57,6 +60,7 @@ K = FlagComplex.from_graph(4, [(0, 1), (1, 2), (2, 3), (3, 0)], max_dim=1)
 A = K.induced_subcomplex([0, 1])
 Q = K.quotient(A)
 assert Q.betti_numbers() == [1, 1]
+assert Q.has_compact_storage  # dimensions are derived from ordered facet arity
 
 Q.save("circle.qft")
 assert QFTree.load("circle.qft").betti_numbers() == [1, 1]
@@ -66,6 +70,44 @@ A `QFTree` is immutable and keeps no reference to `K` or `A`. Saving, loading,
 traversal and further quotients do not compute homology. With
 `K.quotient(A, keep_source=True)` the original pair is stored as well;
 otherwise it cannot be recovered from the quotient.
+
+Version 1.3.0 uses compact storage for every valid simplex-type QF-tree,
+including nonflag inputs, dimension-capped complexes and repeated quotients.
+It derives each cell dimension from its ordered facet count instead of storing
+a separate 32-bit dimension, saving four bytes per cell in the native topology
+payload. Attaching maps, repeated facet occurrences, component labels and
+source supports are preserved.
+
+```python
+Q = K.quotient(A)                  # compact by default
+Q = K.quotient(A, compact=True)    # explicit request for the same compact layout
+R = K.quotient(A, compact=False)   # explicit layout for comparison
+print(Q.storage_statistics())
+assert R.nbytes() - Q.nbytes() == 4 * len(Q)
+```
+
+Facet arity also recovers dimensions for hollow cells and rank skips; no
+flag-pair check or strict gradedness is required. Reading `Q.dims` explicitly
+creates a read-only NumPy dimension array; native traversal and individual
+cell access do not create it.
+See [compact storage](docs/COMPACT_STORAGE.md) for scope, costs and measurements.
+
+The separate `additional_compression=True` option tries to omit reconstructible
+constant facet targets. It checks that the collapsed subcomplex `A` is flag;
+the ambient complex need not be. A nonflag `A` produces a warning and the
+ordinary quotient. Eligible tables use the extra encoding only when its
+metadata costs less than the omitted targets. This option defaults to `False`,
+so ordinary construction performs no flagness check.
+
+```python
+Q = K.quotient(A, additional_compression=True)
+print(Q.has_additional_compression)  # the encoding may not save space for this pair
+print(Q.storage_statistics())
+```
+
+The ordered attaching presentation is unchanged. Decoding an omitted target
+can require a sequence of lower-dimensional face queries, so less storage
+can come with slower traversal. The same option is available for local quotients.
 
 ### Editable complexes
 
@@ -91,6 +133,12 @@ their IDs. An edit rewrites only the cells whose attaching data refer to the
 changed cells. Homology and cohomology are computed as separate snapshots and
 are recomputed after edits.
 
+Editable records also derive simplex dimensions from ordered facet arity.
+Their polygon basepoint field identifies polygonal cells, whose dimension is
+always two, so no separate native dimension or kind field is stored. New
+`.qfe` archives omit both arrays; `T.save("torus-v1.qfe", compact=False)` writes
+the legacy format when an older reader is needed.
+
 ### Local quotients
 
 A quotient by `A` changes only the simplices that have a vertex in `A`.
@@ -113,8 +161,23 @@ C = L.compact()              # drops K and A, keeps the untouched part and the l
 print(C.betti_numbers())
 ```
 
-`L.storage_units(...)` reports the storage of the retained, compact and ideal
-(record-sharing) layouts.
+`L.storage_units(...)` reports the logical storage of the retained, source-free
+and ideal (record-sharing) layouts. The separate `compact=None/True/False`
+constructor option controls dimension-array removal in the local tree:
+
+```python
+L = K.local_quotient(A)                 # compact local records, including nonflag stars
+R = K.local_quotient(A, compact=False)  # keep explicit dimensions
+print(L.has_compact_storage)
+print(L.storage_statistics())
+```
+
+The local tree saves four bytes per local cell while preserving every ordered
+attachment, even when the closed star or collapsed subcomplex is nonflag.
+`L.compact()` independently discards the full source and
+keeps the exact frontier pushout; its tree alone does not contain the untouched
+part. See [compact storage](docs/COMPACT_STORAGE.md) for the topology argument
+and the difference between logical record budgets and measured byte payloads.
 
 ### Orbit spaces
 
@@ -186,9 +249,14 @@ L(5, 2) above the direct result has 24 cells; the subdivided one has 528.
 - [Installation](https://github.com/qfcore/qfcore/blob/main/docs/INSTALLATION.md)
 - [Repository layout](https://github.com/qfcore/qfcore/blob/main/docs/ARCHITECTURE.md)
 
-Runnable examples are in `examples/`.
+Runnable examples are in `examples/`, including the [release tour](examples/01-QFcore-release-tour.ipynb).
 
 ## Development
+
+Version 1.3.0 generalizes compact storage to all valid simplex-type QF-trees
+and removes redundant dimension and kind fields from editable records. It also
+adds optional compression of constant facet targets for flag subcomplexes.
+See [CHANGELOG.md](https://github.com/qfcore/qfcore/blob/main/CHANGELOG.md) for the release changes. The package and its core tests are released separately from the manuscript and benchmark research archive.
 
 ```bash
 python -m pip install -e ".[test]"

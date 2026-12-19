@@ -7,6 +7,51 @@ cohomology and chain complexes are snapshots computed on request.
 Section and proposition numbers refer to the preprint *A data structure for
 quotient flag complexes* (Sorokin, Levin, Beketov, Ayzenberg).
 
+## Compact storage
+
+```python
+Q = K.quotient(A)                    # compact=None: derive dimensions from arity
+Q = K.quotient(A, compact=True)      # request the same compact layout
+R = K.quotient(A, compact=False)     # explicit per-cell dimensions
+Q.has_compact_storage
+Q.storage_statistics()
+Q.with_compact_storage(False)       # same topology, explicit native layout
+```
+
+`to_qf_tree(compact=...)` has the same option for an empty collapsed
+subcomplex. All valid simplex-type tables support compaction, including
+nonflag inputs, capped complexes, hollow cells and rank skips. All ordered
+attaching occurrences and source supports are retained; dimensions are derived
+from the number of local facet slots. The native saving is four bytes per cell. `Q.dims` remains a
+read-only NumPy array, materialized on explicit access for a compact tree.
+Individual-cell access and other array properties do not materialize it.
+Further collapse also uses compact storage. Storage selection does not check
+flagness. `has_flag_pair_certificate=False` means unchecked; a true legacy
+certificate is retained when loading or converting a saved tree. See
+[COMPACT_STORAGE.md](COMPACT_STORAGE.md).
+
+An independent option compresses reconstructible constant facet targets:
+
+```python
+Q = K.quotient(A, additional_compression=True)  # False by default
+Q.has_additional_compression                  # actual stored mode
+Q.storage_statistics()                        # includes omitted targets and metadata
+```
+
+Opting in checks that `A` is flag; `K` need not be flag. For nonflag `A`, the
+constructor emits `UserWarning`, resets this option to `False`, and builds the
+general quotient normally. Even an eligible pair keeps ordinary targets when
+the extra encoding would not save space. The default performs no flagness
+check. Dimension omission remains independent of this option.
+
+`local_quotient` and `to_qf_tree` accept the same option. The encoding preserves
+every logical facet slot and target, but omitted targets require recursive
+decoding. `Q.facet_targets` explicitly materializes the full read-only target
+array; ordinary native traversal does not retain such an array. Further
+`Q.collapse(...)` accepts the encoded tree and returns ordinary facet targets
+with dimension omission still enabled. Additional compression is selected at
+construction from a simplicial pair, where the original `A` can be checked.
+
 ## Closed-star (local) quotient
 
 ```python
@@ -14,8 +59,12 @@ from qfcore import FlagComplex
 K = FlagComplex.from_graph(n, edges, max_dim=3)
 A = K.induced_subcomplex(vertices)
 labels, counts = K.star_partition(A)   # 0 untouched, 1 frontier, 2 star, 3 collapsed
-L = K.local_quotient(A)
+L = K.local_quotient(A)                 # compact=None: derive local dimensions
+R = K.local_quotient(A, compact=False)  # explicit local dimensions
+L.has_compact_storage
+L.storage_statistics()                  # local tree bytes, separate retained source bytes
 L.tree                                  # QFTree on the closed star, source ids into K
+L.tree.cell_dimension(0)                 # O(1), without materializing a dims array
 L.chain_complex(quotient=True)          # or quotient=False for relative chains
 L.storage_units('retained')             # K + local records (what L holds)
 L.storage_units('compact')              # untouched+frontier subcomplex + local records
@@ -30,6 +79,24 @@ attaching data. Frontier simplices are their faces disjoint from `V(A)`; they
 are ordinary simplices, stored so that every facet of a local record is itself a
 local cell. Untouched simplices stay in the simplex tree and are not copied.
 
+The local table is compact by default even when
+`C = collapsed union star union frontier` or `A` is nonflag. `compact=True`
+uses the same layout; `False` retains explicit dimensions. Local source IDs
+remain global provenance IDs. A saved local tree preserves its storage mode.
+Legacy certificates concern the local construction pair `(C,A)`; current
+construction does not perform that flag check.
+`additional_compression=True` checks `A` alone and may pack the local tree;
+`L.has_additional_compression` reports whether this saved enough space.
+
+`L.compact()` is distinct from the constructor's `compact=` option. It drops
+`K,A` and retains `U = untouched union frontier` plus the local tree, with the
+frontier shared by support. Ordered facets determine their exact pushout,
+preserving the represented quotient's homotopy type. Saving the local tree
+alone does not save `U`. Hybrid homology and storage budgets avoid materializing
+local dimensions. Logical `storage_units()` counts are not byte measurements;
+`storage_statistics()` reports native arrays and separately identifies the
+retained source-complex payload.
+
 ## Load a saved quotient
 
 ```python
@@ -38,11 +105,28 @@ from qfnext import EditableQF
 Q = EditableQF.from_qft(QFTree.load('circle.qft'))
 Q.save('circle.qfe')
 Q = EditableQF.load('circle.qfe')
+Q.save('circle-v1.qfe', compact=False)  # optional legacy archive for older readers
 ```
 
 `.qft` and `.qfe` are different formats. A `.qfe` file stores stable IDs, ordered
 local facets and signed polygon words. Both formats store the quotient itself;
-neither needs the original pair `(K, A)`, and neither can reconstruct it.
+neither needs the original pair `(K, A)`. A `.qft` file can reconstruct the
+pair only when `keep_source=True` was requested at construction.
+
+New `.qft` saves use schema 3 for ordinary targets and schema 4 when additional
+compression is active. The reader also accepts legacy schemas 1 and 2.
+New `.qfe` saves use archive version 2, which omits redundant dimension and
+kind arrays; version 1 remains readable and can be written with `compact=False`.
+Native editable records always derive dimension and kind: a basepoint of `-1`
+marks a simplex-type record and a nonnegative basepoint marks a polygonal
+2-cell. Simplex dimensions are zero for no facets and otherwise facet count
+minus one. Empty polygon words remain valid constant attaching maps. Public
+cell views still expose the same dimension and kind values.
+
+`Q.storage_statistics()` on an `EditableQF` reports native cell-record size,
+record bytes and facet/word capacities, with zero stored dimension and kind
+entries. It excludes hash tables, reverse-incidence indexes and allocator
+overhead; these numbers are not process memory usage.
 
 ## Change a space and keep its map
 
@@ -128,8 +212,16 @@ preprint). A subdivided result is strictly graded and its cells form a regular
 CW decomposition, also after the collapse. A result glued in a local order has
 one cell per orbit of simplices of `K` outside `A` and can be much smaller, but
 it need not be regular: for the lens space L(5, 2) from a join of two 5-cycles it
-has 24 cells with loops, against 528 after subdivision. `max_simplices` bounds
-the size of the complex that is glued.
+has 24 cells with loops, against 528 after subdivision. `max_simplices` is a
+nonnegative integer bounding both the face closure of the input and the
+subdivision, if used. Expansion stops before a face or chain would exceed the
+bound. Zero accepts only the empty complex; booleans and non-integers are
+rejected. This limits the number of simplices, not memory in bytes or runtime.
+
+A `Subcomplex` passed as `invariant` must belong to the exact current native
+snapshot of `K`. A subcomplex of another complex, including one with the same
+number of simplices, or one saved before an insertion into `K`, raises
+`ValueError`. Recreate it on the current `K` after an edit.
 
 ## Cohomology and fundamental group
 

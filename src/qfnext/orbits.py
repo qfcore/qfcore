@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 import numpy as np
+from qfcore import FlagComplex, Subcomplex
 
 from .api import EditableQF
 
@@ -48,7 +49,7 @@ def _vertex(x):
     return int(x)
 
 
-def _closure(simplices, name):
+def _closure(simplices, name, max_simplices):
     out = set()
     for s in simplices:
         s = tuple(sorted(_vertex(v) for v in s))
@@ -56,31 +57,39 @@ def _closure(simplices, name):
             raise ValueError(f'{name}: nonempty simplices with distinct vertices required')
         if s in out:
             continue
+        # A simplex with n vertices has 2**n - 1 nonempty faces. Reject it
+        # before enumerating them, even if the input supplied only its facet.
+        if len(s) > max_simplices.bit_length():
+            raise ValueError(f'{name} exceeds max_simplices={max_simplices}')
         for k in range(1, len(s) + 1):
-            out.update(combinations(s, k))
+            for face in combinations(s, k):
+                if face not in out:
+                    if len(out) >= max_simplices:
+                        raise ValueError(f'{name} exceeds max_simplices={max_simplices}')
+                    out.add(face)
     return out
 
 
-def _simplices_of(complex):
+def _simplices_of(complex, max_simplices):
     """Simplices of a qfcore.FlagComplex, a GUDHI-style simplex tree, or an iterable."""
     if hasattr(complex, 'get_simplices'):
-        return _closure((s for s, _ in complex.get_simplices()), 'complex')
+        return _closure((s for s, _ in complex.get_simplices()), 'complex', max_simplices)
     if isinstance(complex, Iterable):
-        return _closure(complex, 'complex')
+        return _closure(complex, 'complex', max_simplices)
     raise TypeError('expected a FlagComplex, a simplex tree or an iterable of simplices')
 
 
 def _invariant_of(invariant, complex, K):
     if invariant is None:
         return set()
-    if hasattr(invariant, 'mask'):
-        if not hasattr(complex, 'simplex'):
+    if isinstance(invariant, Subcomplex):
+        if not isinstance(complex, FlagComplex):
             raise TypeError('a Subcomplex invariant requires its FlagComplex as the complex')
-        mask = np.asarray(invariant.mask)
-        if len(mask) != len(complex):
-            raise ValueError('subcomplex mask does not match the complex')
-        return _closure((complex.simplex(int(i)) for i in np.flatnonzero(mask)), 'invariant')
-    A = _closure(invariant, 'invariant')
+        # A mask is meaningful only on the exact native snapshot that owns it.
+        # Validate ownership before interpreting its indices on this complex.
+        checked = complex.subcomplex(invariant)
+        return {complex.simplex(int(i)) for i in np.flatnonzero(checked.mask)}
+    A = _closure(invariant, 'invariant', len(K))
     if not A <= K:
         raise ValueError('the invariant subcomplex is not contained in the complex')
     return A
@@ -390,6 +399,11 @@ def orbit_space(complex, generators, *, invariant=None, subdivide='auto',
     does and raises ValueError when no preserved local order is found.
     ``search_limit=0`` disables the search.
 
+    ``max_simplices`` is a nonnegative integer bounding both the face closure of
+    the input and the subdivision, if used. The bound is checked before adding
+    faces or chains; zero permits only an empty complex. This is a simplex-count
+    bound, not a byte or execution-time limit.
+
     Raises ValueError if a generator is not a simplicial automorphism or the
     subcomplex is not invariant.  The group is not enumerated: orbits are computed
     from the generators.
@@ -399,7 +413,11 @@ def orbit_space(complex, generators, *, invariant=None, subdivide='auto',
     if isinstance(search_limit, (bool, np.bool_)) or not isinstance(search_limit, (int, np.integer)) \
             or search_limit < 0:
         raise ValueError('search_limit must be a nonnegative integer')
-    K = _simplices_of(complex)
+    if isinstance(max_simplices, (bool, np.bool_)) or not isinstance(max_simplices, (int, np.integer)) \
+            or max_simplices < 0:
+        raise ValueError('max_simplices must be a nonnegative integer')
+    max_simplices = int(max_simplices)
+    K = _simplices_of(complex, max_simplices)
     A = _invariant_of(invariant, complex, K)
     vertices = sorted(s[0] for s in K if len(s) == 1)
     gens = _generators_of(generators, vertices)
@@ -438,10 +456,15 @@ def orbit_space(complex, generators, *, invariant=None, subdivide='auto',
         ending = []
         total = 0
         for i, s in enumerate(ks):
+            if total >= max_simplices:
+                raise ValueError(f'the barycentric subdivision exceeds max_simplices={max_simplices}')
             chains = [(i,)]
             for k in range(1, len(s)):
                 for f in combinations(s, k):
-                    chains.extend(c + (i,) for c in ending[k_index[f]])
+                    previous = ending[k_index[f]]
+                    if total + len(chains) + len(previous) > max_simplices:
+                        raise ValueError(f'the barycentric subdivision exceeds max_simplices={max_simplices}')
+                    chains.extend(c + (i,) for c in previous)
             total += len(chains)
             if total > max_simplices:
                 raise ValueError(f'the barycentric subdivision exceeds max_simplices={max_simplices}')

@@ -1,0 +1,54 @@
+{
+  "producer_version": "1.1.0",
+  "sha256": "514c03759a6dbf195308b25535fe62085cd32eeb9c659694989e275df0510922",
+  "schema": 1,
+  "construction": {
+    "vertices": 4,
+    "edges": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        0,
+        3
+      ],
+      [
+        2,
+        3
+      ]
+    ],
+    "subcomplex_edges": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        2
+      ]
+    ],
+    "subcomplex_vertices": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "expected_betti": [
+    1,
+    0,
+    0
+  ],
+  "expected_cells": 7,
+  "expected_components": 2,
+  "expected_dimension": 2
+}

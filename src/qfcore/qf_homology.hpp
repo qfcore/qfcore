@@ -5,11 +5,11 @@ namespace qf {
 inline std::vector<std::pair<u32, i64>> qf_signed_boundary(const QFTree &q, u32 id, bool relative = false) {
     q.require_cell(id);
     std::map<u32, i64> terms;
-    const auto d = q.dims[id];
+    const auto d = q.cell_dimension(id);
     if (d > 0)
         for (i32 i = 0; i <= d; ++i) {
-            auto t = q.facets[q.facet_off[id] + i];
-            if (q.dims[t] == d - 1 && !(relative && t < q.ncomp))
+            auto t = q.facet_target(id, static_cast<u32>(i));
+            if (q.cell_dimension(t) == d - 1 && !(relative && t < q.ncomp))
                 terms[t] += (i % 2 ? -1 : 1);
         }
     std::vector<std::pair<u32, i64>> out;
@@ -45,8 +45,8 @@ inline CPtr qf_chain(const QFTree &q, bool relative) {
     auto c = std::make_shared<ChainComplex>();
     c->quotient = !relative;
     c->counts.assign(static_cast<std::size_t>(q.source_dimension + 1), 0);
-    for (auto d : q.dims)
-        ++c->counts[d];
+    for (std::size_t id = 0; id < q.size(); ++id)
+        ++c->counts[q.cell_dimension(id)];
     if (relative && !c->counts.empty())
         c->counts[0] -= q.ncomp;
     for (i32 d = 0; d <= q.source_dimension; ++d)
@@ -67,7 +67,7 @@ inline std::vector<i64> qf_chain_image(const QFTree &q, const QFTree &r, const s
     std::vector<i64> out;
     for (auto s = src.first; s < src.second; ++s) {
         auto t = image[s];
-        out.push_back(r.dims[t] == d && !(relative && t < r.ncomp)
+        out.push_back(r.cell_dimension(t) == d && !(relative && t < r.ncomp)
                           ? static_cast<i64>(t) - static_cast<i64>(dst.first)
                           : -1);
     }

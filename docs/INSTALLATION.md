@@ -6,8 +6,11 @@
 python -m pip install qfcore
 ```
 
-Wheels are built for CPython 3.10–3.14 on Linux (x86_64 and aarch64, manylinux)
-and macOS (Intel and Apple Silicon). Windows, musl Linux, free-threaded CPython
+The release workflow targets CPython 3.10–3.14 on Linux (x86_64 and aarch64,
+manylinux) and macOS (Intel and Apple Silicon). The local 1.3.0 kit supplies a
+tested CPython 3.13 macOS arm64 wheel; Linux and other macOS wheels are pending
+their respective builds. See [Unix release instructions](UNIX_RELEASE.md).
+Windows, musl Linux, free-threaded CPython
 and PyPy are not supported release targets; on Windows, use WSL2. On other
 platforms pip builds from the sdist, as described below.
 

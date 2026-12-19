@@ -42,7 +42,9 @@ class QFTree:
     Build using ``K.quotient(A)`` or ``K.to_qf_tree()``. Arbitrary affine
     permutation gluings are not supported by this class. The object owns all
     data needed for its quotient topology without retaining K or A unless
-    keep_source=True was explicitly requested.
+    keep_source=True was explicitly requested. Compact storage derives cell
+    dimensions from local facet-slot arities for every supported quotient,
+    including nonflag pairs and presentations with dimension skips.
     """
     __slots__ = ('_handle', '_data', '_info')
 
@@ -89,26 +91,102 @@ class QFTree:
                 os.unlink(temporary)
         return target
 
-    def _arrays(self):
+    def _array(self, index):
+        # Individual public arrays are compatibility views. In compact storage,
+        # only requesting dims allocates the decoded dimension vector. Under
+        # additional compression, facet_targets likewise decodes on request.
         if self._data is None:
-            buffers = _native.qft_data(self._handle)
+            self._data = {}
+        if index not in self._data:
             dtypes = (np.int32, np.int64, np.uint32, np.int64, np.uint32,
                       np.int64, np.uint32, np.int64, np.uint32, np.uint32)
-            self._data = tuple(np.frombuffer(b, dtype) for b, dtype in zip(buffers, dtypes))
-        return self._data
+            self._data[index] = np.frombuffer(_native.qft_array(self._handle, index), dtypes[index])
+        return self._data[index]
+
+    def _arrays(self):
+        """Explicitly request every logical array (legacy internal convenience)."""
+        return tuple(self._array(i) for i in range(10))
 
     @property
-    def dims(self) -> np.ndarray: return self._arrays()[0]
+    def dims(self) -> np.ndarray: return self._array(0)
     @property
-    def source_ids(self) -> np.ndarray: return self._arrays()[1]
+    def source_ids(self) -> np.ndarray: return self._array(1)
     @property
-    def source_vertices(self) -> np.ndarray: return self._arrays()[2]
+    def source_vertices(self) -> np.ndarray: return self._array(2)
     @property
-    def source_offsets(self) -> np.ndarray: return self._arrays()[3]
+    def source_offsets(self) -> np.ndarray: return self._array(3)
     @property
-    def facet_targets(self) -> np.ndarray: return self._arrays()[4]
+    def facet_targets(self) -> np.ndarray: return self._array(4)
     @property
-    def facet_offsets(self) -> np.ndarray: return self._arrays()[5]
+    def facet_offsets(self) -> np.ndarray: return self._array(5)
+    @property
+    def has_compact_storage(self) -> bool: return bool(self._info[11])
+    @property
+    def has_additional_compression(self) -> bool:
+        """Whether constant facet targets use the optional lossless encoding."""
+        return bool(self._info[13])
+    @property
+    def has_flag_pair_certificate(self) -> bool:
+        """Legacy provenance; False means unverified, not necessarily nonflag.
+
+        New construction does not certify the ambient/subcomplex pair.
+        Optional additional compression checks A separately. Old file
+        certificates are retained independently of the chosen storage mode.
+        """
+        return bool(self._info[12])
+
+    def storage_statistics(self) -> dict:
+        """Native payload accounting, excluding capacities and process memory.
+
+        Compact dimensions cost no native per-cell array. Explicitly requested
+        logical dimension views are reported separately and do not change the
+        stored mode. Flag certification is independent of compact storage and
+        ordinary construction does not perform flag checks. The opt-in
+        additional compression checks A and stores reconstructed constant
+        targets implicitly. Its metadata is included in the payload counts.
+        Explicit facet_targets views are reported separately. Without a source
+        archive, a saved legacy flag certificate is
+        producer metadata, rather than an independent reconstruction of the
+        construction pair. For a local tree that pair is (closed star, A);
+        source IDs and source-size bounds still refer to the global complex.
+        """
+        dimension_bytes = 0 if self.has_compact_storage else 4 * len(self)
+        decoded = (self._data[0].nbytes if self.has_compact_storage and
+                   self._data is not None and 0 in self._data else 0)
+        decoded_targets = (self._data[4].nbytes if self.has_additional_compression and
+                           self._data is not None and 4 in self._data else 0)
+        return {
+            'mode': 'compact' if self.has_compact_storage else 'explicit',
+            'cells': len(self),
+            'flag_pair_certified': self.has_flag_pair_certificate,
+            'dimension_bytes': dimension_bytes,
+            'avoided_dimension_bytes': 4 * len(self) - dimension_bytes,
+            'materialized_dimension_bytes': decoded,
+            'additional_compression': self.has_additional_compression,
+            'facet_target_bytes': self._info[14],
+            'facet_compression_metadata_bytes': self._info[15],
+            'omitted_facet_targets': self._info[16],
+            'uncompressed_facet_target_bytes': self._info[17],
+            'materialized_facet_target_bytes': decoded_targets,
+            'saved_facet_payload_bytes': self._info[17] - self._info[14] - self._info[15],
+            'topology_bytes': self._info[7],
+            'table_bytes': self._info[7],
+            'index_bytes': self._info[8],
+            'archive_bytes': self._info[9],
+            'native_payload_bytes': self.nbytes(),
+        }
+
+    def with_compact_storage(self, enabled: bool = True) -> QFTree:
+        """Copy into compact storage or the explicit dimension-array layout.
+
+        Every supported quotient can use either layout. Local facet-slot
+        arities recover dimensions even when facets jump to component points.
+        Flagness and a retained source archive are not required.
+        """
+        if not isinstance(enabled, bool):
+            raise TypeError('enabled must be bool')
+        return self._wrap(_native.qft_compact(self._handle, enabled))
+
     @property
     def n_components(self) -> int: return self._info[2]
     @property
@@ -140,15 +218,15 @@ class QFTree:
             raise IndexError('QF cell ID out of range')
         return cell_id
 
+    def cell_dimension(self, cell_id: int) -> int:
+        """Read one actual dimension in O(1), without a logical dimension array."""
+        return _native.qft_cell_dimension(self._handle, self._id(cell_id))
+
     def cell(self, cell_id: int) -> QFCell:
         c = self._id(cell_id)
-        source = tuple(map(int, self.source_vertices[self.source_offsets[c]:self.source_offsets[c+1]]))
-        members = ()
-        if c < self.n_components:
-            vertices, offsets = self._arrays()[6:8]
-            members = tuple(map(int, vertices[offsets[c]:offsets[c+1]]))
-        return QFCell(c, int(self.dims[c]), None if c < self.n_components else int(self.source_ids[c]),
-                      source, c < self.n_components, members)
+        dimension, source_id, source, members = _native.qft_cell(self._handle, c)
+        return QFCell(c, dimension, None if c < self.n_components else source_id,
+                      tuple(source), c < self.n_components, tuple(members))
 
     def cells(self, dimension: int | None = None):
         for cell_id in self.cell_ids(dimension):
@@ -156,7 +234,7 @@ class QFTree:
 
     def facets(self, cell_id: int) -> tuple[QFFacet, ...]:
         c = self.cell(cell_id)
-        targets = self.facet_targets[self.facet_offsets[c.id]:self.facet_offsets[c.id+1]]
+        targets = _native.qft_facets(self._handle, c.id)
         return tuple(QFFacet(i, int(t), int(t) < self.n_components,
                              c.source_vertices[:i] + c.source_vertices[i+1:],
                              -1 if i % 2 else 1) for i, t in enumerate(targets))
@@ -188,7 +266,7 @@ class QFTree:
 
     def vertex_map(self) -> tuple[np.ndarray, np.ndarray]:
         """Read-only arrays (original vertex labels, current zero-cell IDs)."""
-        return self._arrays()[8:10]
+        return self._array(8), self._array(9)
 
     def vertex_image(self, vertex: int) -> int:
         v = _integer(vertex, 'vertex')
@@ -233,6 +311,8 @@ class QFTree:
         first. Returns a new table; the old one is unchanged. The whole table is
         rebuilt (for in-place local collapse use qfnext.EditableQF). Cell IDs may
         change; return_map=True returns (new_tree, QFMap).
+        Additional facet compression is decoded during the rebuild; the
+        returned tree uses the ordinary target layout.
         """
         if not isinstance(close, bool) or not isinstance(return_map, bool):
             raise TypeError('close and return_map must be bool')
@@ -281,7 +361,9 @@ class QFTree:
 
     def __repr__(self):
         return (f'QFTree(cells={len(self)}, dimension={self.dimension()}, components={self.n_components}, '
-                f'word_index={self.has_word_index}, source_archive={self.has_source_archive})')
+                f'word_index={self.has_word_index}, source_archive={self.has_source_archive}, '
+                f'compact={self.has_compact_storage}, '
+                f'additional_compression={self.has_additional_compression})')
 
 
 @dataclass(frozen=True)

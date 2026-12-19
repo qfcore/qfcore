@@ -483,27 +483,52 @@ class FlagComplex:
         return b.indices, b.indptr, b.shape[1], b.shape[0]
 
     def quotient(self, subcomplex, *, representation: str = 'qf_tree',
-                 word_index: bool = True, keep_source: bool = False):
+                 word_index: bool = True, keep_source: bool = False,
+                 compact: bool | None = None, additional_compression: bool = False):
         """Materialize a topological QFTree, without constructing chain matrices.
 
         representation='chain' explicitly selects the F2-only object.
         keep_source=True retains the exact original K,A as an extra archive;
         this is not needed for quotient topology, traversal, saving or collapse.
+        compact=None and compact=True derive dimensions from ordered facet
+        arity for every valid simplex-type table, including nonflag inputs.
+        compact=False keeps the explicit dimension vector. No flag-pair
+        certification is performed for this storage choice.
+        additional_compression=True additionally tries lossless compression of
+        constant facet targets when A is flag. Nonflag A produces a warning
+        and the ordinary quotient. Eligible tables retain the ordinary layout
+        when compression metadata would outweigh the saving. False (default)
+        skips this flag test and encoding pass. Use booleans, not strings.
         """
+        if compact is not None and not isinstance(compact, bool):
+            raise TypeError('compact must be bool or None')
         if not isinstance(word_index, bool) or not isinstance(keep_source, bool):
             raise TypeError('word_index and keep_source must be bool')
+        if not isinstance(additional_compression, bool):
+            raise TypeError('additional_compression must be bool')
         a = self._a(subcomplex)
         if representation == 'qf_tree':
-            return QFTree._wrap(_native.qft_new(self._handle, a, word_index, keep_source))
+            enabled = _additional_compression_allowed(self._handle, a, additional_compression)
+            h = _native.qft_new(self._handle, a, word_index, keep_source,
+                                -1 if compact is None else int(compact))
+            if enabled:
+                h = _native.qft_additional_compression(h, True)
+            return QFTree._wrap(h)
         if representation == 'chain':
+            if additional_compression:
+                raise ValueError('additional_compression is only available for representation=qf_tree')
+            if compact is not None:
+                raise ValueError('compact storage is only available for representation=qf_tree')
             if keep_source:
                 raise ValueError('source archive is only available for representation=qf_tree')
             return ChainComplex(_native.chain(self._handle, a, True))
         raise ValueError("representation must be 'qf_tree' or 'chain'")
 
-    def to_qf_tree(self, *, word_index: bool = True, keep_source: bool = False):
-        """Promote K to a full cell table with no collapsed components."""
-        return self.quotient(None, word_index=word_index, keep_source=keep_source)
+    def to_qf_tree(self, *, word_index: bool = True, keep_source: bool = False,
+                   compact: bool | None = None, additional_compression: bool = False):
+        """Promote K to a cell table with arity-derived dimensions by default."""
+        return self.quotient(None, word_index=word_index, keep_source=keep_source, compact=compact,
+                             additional_compression=additional_compression)
 
     def relative_chain_complex(self, subcomplex) -> ChainComplex:
         return ChainComplex(_native.chain(self._handle, self._a(subcomplex), False))
@@ -518,12 +543,36 @@ class FlagComplex:
         labels, counts = _native.star_partition(self._handle, self._a(subcomplex))
         return np.frombuffer(labels, np.uint8), tuple(int(c) for c in counts)
 
-    def local_quotient(self, subcomplex, *, word_index: bool = False) -> LocalQuotient:
-        """Closed-star presentation of K/_SC A: QF records only where attachments change."""
-        return LocalQuotient(self, self.subcomplex(subcomplex), word_index=word_index)
+    def local_quotient(self, subcomplex, *, word_index: bool = False,
+                       compact: bool | None = None, additional_compression: bool = False) -> LocalQuotient:
+        """Closed-star presentation of K/_SC A with optional dimension-free local records.
+
+        compact=None and compact=True derive local dimensions from ordered
+        facet arity, including for nonflag closed stars and subcomplexes.
+        compact=False keeps explicit dimensions.
+        This storage option is separate from LocalQuotient.compact(), which
+        discards the retained source and keeps the exact two-part presentation.
+        additional_compression has the same opt-in semantics as quotient().
+        """
+        return LocalQuotient(self, self.subcomplex(subcomplex), word_index=word_index, compact=compact,
+                             additional_compression=additional_compression)
 
     def __repr__(self):
         return f'FlagComplex(vertices={self.num_vertices()}, simplices={len(self)}, dimension={self.dimension()}, backend=C++)'
+
+
+def _additional_compression_allowed(handle, subcomplex, requested):
+    # This branch is deliberately before the native test: default construction
+    # must not pay for flag recognition or additional compression.
+    if not requested:
+        return False
+    if not _native.qft_subcomplex_is_flag(handle, subcomplex):
+        warnings.warn('Additional compression is unavailable for a quotient over nonflag '
+                      'components; additional_compression reset to False. '
+                      'The quotient is constructed using ordinary storage.',
+                      UserWarning, stacklevel=3)
+        return False
+    return True
 
 
 class LocalQuotient:
@@ -546,17 +595,41 @@ class LocalQuotient:
     """
     __slots__ = ('complex', 'subcomplex', 'labels', 'counts', 'tree')
 
-    def __init__(self, K: 'FlagComplex', A: 'Subcomplex', *, word_index: bool = False):
+    def __init__(self, K: 'FlagComplex', A: 'Subcomplex', *, word_index: bool = False,
+                 compact: bool | None = None, additional_compression: bool = False):
+        if compact is not None and not isinstance(compact, bool):
+            raise TypeError('compact must be bool or None')
         if not isinstance(word_index, bool):
             raise TypeError('word_index must be bool')
+        if not isinstance(additional_compression, bool):
+            raise TypeError('additional_compression must be bool')
         # FlagComplex.insert replaces the native handle (copy-on-write). Pin the
         # snapshot taken now in a separate wrapper, so that later edits of K do not
         # mix a new complex with the old mask, partition and local tree.
         snapshot = FlagComplex._wrap(K._handle, K._limit)
         self.complex, self.subcomplex = snapshot, snapshot.subcomplex(A)
+        enabled = _additional_compression_allowed(snapshot._handle, self.subcomplex._handle,
+                                                   additional_compression)
         self.labels, self.counts = snapshot.star_partition(self.subcomplex)
         self.tree = QFTree._wrap(_native.qft_star_new(snapshot._handle, self.subcomplex._handle,
-                                                      self.labels, word_index))
+                                                      self.labels, word_index,
+                                                      -1 if compact is None else int(compact)))
+        if enabled:
+            self.tree = QFTree._wrap(_native.qft_additional_compression(self.tree._handle, True))
+
+    @property
+    def has_compact_storage(self) -> bool: return self.tree.has_compact_storage
+
+    @property
+    def has_additional_compression(self) -> bool: return self.tree.has_additional_compression
+
+    def storage_statistics(self) -> dict:
+        """Local native-tree accounting; the retained source is an extra object."""
+        result = self.tree.storage_statistics()
+        result['certificate_scope'] = 'closed_star_pair'
+        result['source_complex_payload_bytes'] = self.complex.nbytes()
+        result['retained_source'] = True
+        return result
 
     @property
     def num_untouched(self) -> int: return self.counts[0]
@@ -690,8 +763,9 @@ class CompactLocalQuotient:
         self.source_dimension = K.dimension()
 
     def storage_units(self) -> int:
-        dims = self.tree.dims.astype(np.int64)
-        return int(len(self.untouched) + np.sum(dims[self.tree.n_components:] + 1) + self.tree.n_components)
+        # Local facet arity is already stored; do not materialize/copy dims.
+        arities = np.diff(self.tree.facet_offsets[self.tree.n_components:])
+        return int(len(self.untouched) + np.sum(np.maximum(arities, 1)) + self.tree.n_components)
 
     def _columns(self, quotient: bool):
         """Sparse F2 boundary columns of the assembled chain complex, generators ordered
@@ -711,7 +785,7 @@ class CompactLocalQuotient:
             sup = tuple(int(x) for x in supports[soff[i]:soff[i+1]])
             if sup in u_index:
                 continue                      # frontier record: represented by U
-            d = int(Q.dims[i]); star_pos[i] = counts[d]; counts[d] += 1; star_cells.append((i, d))
+            d = Q.cell_dimension(i); star_pos[i] = counts[d]; counts[d] += 1; star_cells.append((i, d))
         if nc:
             counts[0] += nc
         shift = lambda d: nc if d == 1 else 0

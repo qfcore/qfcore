@@ -7,6 +7,8 @@ with the following third-party code.
   `vendor/gudhi_include/` are copied from GUDHI with their copyright notices;
   the notice in each header applies to that file. qfcore uses the GUDHI
   SimplexTree, Persistence Matrix and streaming zigzag implementations.
+  The Git reproducibility companion also uses Skeleton-Blocker. Its additional
+  headers are listed in `vendor/BENCHMARK_HEADERS.txt` and retain their notices.
 - **pybind11**, BSD 3-Clause License (`licenses/pybind11-LICENSE.txt`). pybind11
   is a build dependency. Its header-only code is compiled into the extension
   modules of the binary wheels.

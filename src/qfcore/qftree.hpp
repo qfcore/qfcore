@@ -17,12 +17,24 @@ struct QFTree {
     u64 source_size = 0;
     i32 source_dimension = -1;
     u32 ncomp = 0; // distinguished points occupy IDs [0,ncomp)
+    // Explicit layout retains dimensions; compact layout derives them from
+    // simplex-type local facet arity, independently of target ranks or flagness.
+    // No synthetic dimension cache lives here.
     std::vector<i32> dims;
+    bool compact_storage = false;
+    bool flag_pair_certified = false; // legacy provenance, never a storage prerequisite
     std::vector<i64> source_ids; // -1 for a component point
     std::vector<u32> supports;
     std::vector<i64> support_off{0};
-    std::vector<u32> facets; // one entry per LOCAL occurrence, including constants
+    // Default: one target per local occurrence. Optional extra compression
+    // omits higher-dimensional constants while retaining logical slot offsets.
+    std::vector<u32> facets;
     std::vector<i64> facet_off{0};
+    bool additional_compression = false;
+    std::vector<std::uint8_t> facet_patterns; // packed zero/one/two-slot subset ranks
+    // Every 64 cells after the implicit first block: bit offset, omissions before.
+    std::vector<u64> facet_block_index;
+    static constexpr std::size_t facet_block_size = 64;
     std::vector<u32> component_vertices;
     std::vector<i64> component_off{0};
     // Derived indices. Not the topological source of truth.
@@ -33,8 +45,150 @@ struct QFTree {
     // Optional source archive; its memory is explicitly additional.
     KPtr archive;
     std::vector<std::uint8_t> archive_mask;
-    std::size_t size() const { return dims.size(); }
-    i32 dimension() const { return dims.empty() ? -1 : dims.back(); }
+    std::size_t size() const { return source_ids.size(); }
+    std::size_t logical_facet_count() const {
+        return additional_compression ? static_cast<std::size_t>(facet_off.back()) : facets.size();
+    }
+    std::size_t omitted_facet_count() const { return logical_facet_count() - facets.size(); }
+    std::size_t facet_metadata_bytes() const {
+        return facet_patterns.size() + facet_block_index.size() * sizeof(u64);
+    }
+    u32 facet_arity(std::size_t id) const {
+        return static_cast<u32>(facet_off[id + 1] - facet_off[id]);
+    }
+    static u32 pattern_width(u32 arity) {
+        if (arity < 3)
+            return 0;
+        u32 value = arity + arity * (arity - 1) / 2, width = 0;
+        while (value) {
+            ++width;
+            value >>= 1;
+        }
+        return width;
+    }
+    struct FacetPattern {
+        i32 first = -1, second = -1;
+        u32 count() const { return static_cast<u32>(first >= 0) + static_cast<u32>(second >= 0); }
+        bool contains(u32 slot) const {
+            return first == static_cast<i32>(slot) || second == static_cast<i32>(slot);
+        }
+        u32 before(u32 slot) const {
+            return static_cast<u32>(first >= 0 && static_cast<u32>(first) < slot) +
+                   static_cast<u32>(second >= 0 && static_cast<u32>(second) < slot);
+        }
+    };
+    FacetPattern pattern_at(u64 bit, u32 arity) const {
+        const u32 width = pattern_width(arity);
+        if (!width)
+            return {};
+        if (bit + width > static_cast<u64>(facet_patterns.size()) * 8)
+            throw std::invalid_argument("truncated QF facet pattern stream");
+        u32 rank = 0;
+        for (u32 j = 0; j < width; ++j)
+            rank |= static_cast<u32>((facet_patterns[(bit + j) / 8] >> ((bit + j) % 8)) & 1U) << j;
+        if (!rank)
+            return {};
+        --rank;
+        if (rank < arity)
+            return {static_cast<i32>(rank), -1};
+        rank -= arity;
+        if (rank >= arity * (arity - 1) / 2)
+            throw std::invalid_argument("invalid QF omitted-slot rank");
+        u32 lo = 1, hi = arity;
+        while (lo + 1 < hi) {
+            const u32 mid = lo + (hi - lo) / 2;
+            if (mid * (mid - 1) / 2 <= rank)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return {static_cast<i32>(rank - lo * (lo - 1) / 2), static_cast<i32>(lo)};
+    }
+    struct FacetLocation {
+        u64 encoded_start;
+        FacetPattern omitted;
+    };
+    FacetLocation facet_location(std::size_t id) const {
+        const auto block = id / facet_block_size;
+        u64 bit = block ? facet_block_index.at(2 * (block - 1)) : 0;
+        u64 omitted = block ? facet_block_index.at(2 * (block - 1) + 1) : 0;
+        for (auto cell = block * facet_block_size; cell < id; ++cell) {
+            const auto arity = facet_arity(cell);
+            omitted += pattern_at(bit, arity).count();
+            bit += pattern_width(arity);
+        }
+        if (static_cast<u64>(facet_off[id]) < omitted)
+            throw std::invalid_argument("invalid QF omission prefix");
+        return {static_cast<u64>(facet_off[id]) - omitted, pattern_at(bit, facet_arity(id))};
+    }
+    u32 facet_target(std::size_t id, u32 local) const {
+        if (!additional_compression)
+            return facets[facet_off[id] + local];
+        const auto arity = facet_arity(id);
+        if (local >= arity)
+            throw std::invalid_argument("invalid QF local facet slot");
+        const auto location = facet_location(id);
+        if (!location.omitted.contains(local))
+            return facets.at(location.encoded_start + local - location.omitted.before(local));
+        // A retained genuine facet j witnesses the omitted constant at i.
+        // Semisimplicial overlap identifies d_i d_j (i<j), or d_(i-1) d_j,
+        // with the same absorbing component. Genuine dimension decreases.
+        u32 witness = 0;
+        while (witness < arity && location.omitted.contains(witness))
+            ++witness;
+        if (witness == arity)
+            throw std::invalid_argument("QF omitted facet has no genuine witness");
+        const auto target = facets.at(location.encoded_start + witness - location.omitted.before(witness));
+        if (target < ncomp || target >= id || facet_arity(target) + 1 != arity)
+            throw std::invalid_argument("invalid QF omitted-facet witness");
+        const auto result = facet_target(target, local < witness ? local : local - 1);
+        if (result >= ncomp)
+            throw std::invalid_argument("QF omitted facet does not decode to a component");
+        return result;
+    }
+    Simplex facet_row(std::size_t id) const {
+        if (!additional_compression)
+            return Simplex(facets.begin() + facet_off[id], facets.begin() + facet_off[id + 1]);
+        Simplex row;
+        row.reserve(facet_arity(id));
+        for (u32 local = 0; local < facet_arity(id); ++local)
+            row.push_back(facet_target(id, local));
+        return row;
+    }
+    std::vector<u32> logical_facets() const {
+        std::vector<u32> out;
+        out.reserve(logical_facet_count());
+        for (std::size_t id = 0; id < size(); ++id)
+            for (u32 local = 0; local < facet_arity(id); ++local)
+                out.push_back(facet_target(id, local));
+        return out;
+    }
+    i32 cell_dimension(std::size_t id) const {
+        if (id >= size())
+            throw std::out_of_range("QF cell ID out of range");
+        if (!compact_storage) {
+            if (id >= dims.size())
+                throw std::invalid_argument("invalid explicit dimension inventory");
+            return dims[id];
+        }
+        if (id + 1 >= facet_off.size())
+            throw std::invalid_argument("invalid compact facet offsets");
+        const i64 a = facet_off[id], b = facet_off[id + 1];
+        if (a < 0 || b < a || static_cast<u64>(b) > logical_facet_count())
+            throw std::invalid_argument("invalid compact facet offsets");
+        const i64 arity = b - a;
+        if (arity == 1 || arity > 63)
+            throw std::invalid_argument("invalid compact local facet arity");
+        return arity == 0 ? 0 : static_cast<i32>(arity - 1);
+    }
+    i32 dimension() const { return size() == 0 ? -1 : cell_dimension(size() - 1); }
+    std::vector<i32> logical_dimensions() const {
+        std::vector<i32> out;
+        out.reserve(size());
+        for (std::size_t id = 0; id < size(); ++id)
+            out.push_back(cell_dimension(id));
+        return out;
+    }
     void require_cell(std::size_t id) const {
         if (id >= size())
             throw std::out_of_range("QF cell ID out of range");
@@ -72,7 +226,7 @@ struct QFTree {
         canonical(w);
         if (w.empty())
             throw std::logic_error("empty genuine support");
-        w.resize(static_cast<std::size_t>(dims[id]) + 1, w.back());
+        w.resize(static_cast<std::size_t>(cell_dimension(id)) + 1, w.back());
         return w;
     }
     std::vector<u32> lookup_word(const Simplex &w) const {
@@ -111,7 +265,7 @@ struct QFTree {
         std::size_t s = 0;
         for (i32 k = 0; k <= d; ++k) {
             starts[k] = s;
-            while (s < size() && dims[s] == k)
+            while (s < size() && cell_dimension(s) == k)
                 ++s;
         }
         std::vector<std::pair<u32, u32>> vm;
@@ -155,13 +309,13 @@ struct QFTree {
     u32 formal_face(u32 id, u32 local) const {
         if (id < ncomp)
             return id;
-        if (dims[id] <= 0 || local > static_cast<u32>(dims[id]))
+        if (cell_dimension(id) <= 0 || local > static_cast<u32>(cell_dimension(id)))
             throw std::invalid_argument("invalid local facet index");
-        return facets[facet_off[id] + local];
+        return facet_target(id, local);
     }
     u32 iterated_face(u32 id, const Simplex &deletions) const {
         require_cell(id);
-        i32 formal_dimension = dims[id];
+        i32 formal_dimension = cell_dimension(id);
         for (u32 i : deletions) {
             if (formal_dimension <= 0 || i > static_cast<u32>(formal_dimension))
                 throw std::invalid_argument("face deletion index exceeds current formal dimension");
@@ -178,8 +332,8 @@ struct QFTree {
         }
         for (auto id = size(); id-- > 0;)
             if (m[id])
-                for (i64 p = facet_off[id]; p < facet_off[id + 1]; ++p)
-                    m[facets[p]] = 1;
+                for (u32 local = 0; local < facet_arity(id); ++local)
+                    m[facet_target(id, local)] = 1;
         std::vector<u32> result;
         for (std::size_t id = 0; id < size(); ++id)
             if (m[id])
@@ -194,9 +348,9 @@ struct QFTree {
         hit[target] = 1;
         std::vector<u32> out;
         for (std::size_t id = target; id < size(); ++id) {
-            for (i64 p = facet_off[id]; !hit[id] && p < facet_off[id + 1]; ++p)
-                hit[id] = hit[facets[p]];
-            if (hit[id] && (codimension < 0 || dims[id] - dims[target] == codimension))
+            for (u32 local = 0; !hit[id] && local < facet_arity(id); ++local)
+                hit[id] = hit[facet_target(id, local)];
+            if (hit[id] && (codimension < 0 || cell_dimension(id) - cell_dimension(target) == codimension))
                 out.push_back(static_cast<u32>(id));
         }
         return out;
@@ -207,8 +361,8 @@ struct QFTree {
             reach[i] = {i};
         for (std::size_t id = ncomp; id < size(); ++id) {
             Simplex inherited, direct;
-            for (i64 p = facet_off[id]; p < facet_off[id + 1]; ++p) {
-                auto t = facets[p];
+            for (u32 local = 0; local < facet_arity(id); ++local) {
+                auto t = facet_target(id, local);
                 if (t < ncomp)
                     direct.push_back(t);
                 else
@@ -216,7 +370,7 @@ struct QFTree {
             }
             canonical(inherited);
             canonical(direct);
-            if (dims[id] >= 2)
+            if (cell_dimension(id) >= 2)
                 for (auto c : direct)
                     if (!std::binary_search(inherited.begin(), inherited.end(), c))
                         return false;
@@ -244,10 +398,44 @@ struct QFTree {
         }
         return true;
     }
+    void validate_facet_encoding() const {
+        if (!additional_compression) {
+            if (!facet_patterns.empty() || !facet_block_index.empty())
+                throw std::invalid_argument("QF facet metadata without additional compression");
+            return;
+        }
+        const auto blocks = size() ? (size() - 1) / facet_block_size : 0;
+        if (facet_block_index.size() != 2 * blocks)
+            throw std::invalid_argument("invalid QF facet block index length");
+        u64 bits = 0, omitted = 0;
+        for (std::size_t id = 0; id < size(); ++id) {
+            if (id && id % facet_block_size == 0) {
+                const auto entry = 2 * (id / facet_block_size - 1);
+                if (facet_block_index[entry] != bits || facet_block_index[entry + 1] != omitted)
+                    throw std::invalid_argument("invalid QF facet block prefix");
+            }
+            const auto interval = facet_off[id + 1] - facet_off[id];
+            if (interval == 1 || interval > 63)
+                throw std::invalid_argument("invalid QF compressed local facet arity");
+            const auto arity = static_cast<u32>(interval);
+            const auto pattern = pattern_at(bits, arity);
+            omitted += pattern.count();
+            bits += pattern_width(arity);
+        }
+        if (facet_patterns.size() != (bits + 7) / 8)
+            throw std::invalid_argument("invalid QF facet pattern stream length");
+        if (bits % 8 && (facet_patterns.back() >> (bits % 8)))
+            throw std::invalid_argument("nonzero QF facet pattern padding");
+        if (facets.size() + omitted != static_cast<u64>(facet_off.back()))
+            throw std::invalid_argument("invalid QF encoded target count");
+        if (4 * omitted <= facet_metadata_bytes() + 2 * sizeof(u64))
+            throw std::invalid_argument("QF additional compression does not reduce stored bytes");
+    }
     void validate_records(bool overlaps = true) const {
         if (source_size > std::numeric_limits<u32>::max() || source_dimension < -1 || source_dimension > 62)
             throw std::invalid_argument("invalid source metadata");
-        if (size() > source_size || ncomp > size() || source_ids.size() != size())
+        if (size() > source_size || ncomp > size() ||
+            (compact_storage ? !dims.empty() : dims.size() != size()))
             throw std::invalid_argument("invalid cell inventory");
         auto offsets = [](const std::vector<i64> &o, std::size_t rows, std::size_t len) {
             if (o.size() != rows + 1 || o.empty() || o.front() != 0 || o.back() != static_cast<i64>(len) ||
@@ -255,7 +443,14 @@ struct QFTree {
                 throw std::invalid_argument("invalid QF offsets");
         };
         offsets(support_off, size(), supports.size());
-        offsets(facet_off, size(), facets.size());
+        if (additional_compression) {
+            if (facet_off.empty() || facet_off.back() < 0 ||
+                static_cast<u64>(facet_off.back()) > static_cast<u64>(size()) * 63)
+                throw std::invalid_argument("invalid QF logical facet count");
+            offsets(facet_off, size(), static_cast<std::size_t>(facet_off.back()));
+        } else
+            offsets(facet_off, size(), facets.size());
+        validate_facet_encoding();
         offsets(component_off, ncomp, component_vertices.size());
         std::vector<u32> used_vertices;
         for (u32 c = 0; c < ncomp; ++c) {
@@ -269,8 +464,8 @@ struct QFTree {
         }
         std::unordered_set<i64> ids;
         for (std::size_t id = 0; id < size(); ++id) {
-            i32 d = dims[id];
-            if (d < 0 || d > source_dimension || (id && dims[id - 1] > d))
+            i32 d = cell_dimension(id);
+            if (d < 0 || d > source_dimension || (id && cell_dimension(id - 1) > d))
                 throw std::invalid_argument("invalid cell dimension order");
             if (id < ncomp) {
                 if (d != 0 || source_ids[id] != -1 || support_off[id] != support_off[id + 1] ||
@@ -282,7 +477,7 @@ struct QFTree {
             if (v.size() != static_cast<std::size_t>(d) + 1 || !std::is_sorted(v.begin(), v.end()) ||
                 std::adjacent_find(v.begin(), v.end()) != v.end())
                 throw std::invalid_argument("invalid source support");
-            if (id > ncomp && dims[id - 1] == d && !(support(id - 1) < v))
+            if (id > ncomp && cell_dimension(id - 1) == d && !(support(id - 1) < v))
                 throw std::invalid_argument("noncanonical or duplicate source support");
             if (source_ids[id] < 0 || static_cast<u64>(source_ids[id]) >= source_size ||
                 !ids.insert(source_ids[id]).second)
@@ -294,13 +489,16 @@ struct QFTree {
             if (d == 0)
                 used_vertices.push_back(v.front());
             for (i32 i = 0; i <= d && d > 0; ++i) {
-                auto t = facets[facet_off[id] + i];
+                auto t = facet_target(id, static_cast<u32>(i));
                 if (t >= id)
                     throw std::invalid_argument("facet target must precede its source");
+                if (additional_compression && d >= 2 &&
+                    facet_location(id).omitted.contains(static_cast<u32>(i)) != (t < ncomp))
+                    throw std::invalid_argument("noncanonical QF omitted facet pattern");
                 if (t >= ncomp) {
                     auto f = v;
                     f.erase(f.begin() + i);
-                    if (dims[t] != d - 1 || support(t) != f)
+                    if (cell_dimension(t) != d - 1 || support(t) != f)
                         throw std::invalid_argument("facet coordinate/support mismatch");
                 } else {
                     for (i32 j = 0; j <= d; ++j)
@@ -344,12 +542,17 @@ struct QFTree {
                     throw std::invalid_argument("source archive survivor mismatch");
         } else if (!archive_mask.empty())
             throw std::invalid_argument("archive mask without source archive");
+        // Legacy flag-pair provenance implies strict grading even when its
+        // source archive is absent. General compact construction is unchecked
+        // for flagness and never pays for this certificate consistency check.
+        if (flag_pair_certified && !strictly_graded())
+            throw std::invalid_argument("certified flag-pair presentation is not strictly graded");
     }
     std::size_t table_bytes() const {
         return dims.size() * sizeof(i32) + source_ids.size() * sizeof(i64) + supports.size() * sizeof(u32) +
                support_off.size() * sizeof(i64) + facets.size() * sizeof(u32) +
                facet_off.size() * sizeof(i64) + component_vertices.size() * sizeof(u32) +
-               component_off.size() * sizeof(i64);
+               component_off.size() * sizeof(i64) + facet_metadata_bytes();
     }
     std::size_t index_payload_bytes() const {
         std::size_t n =
@@ -362,7 +565,8 @@ struct QFTree {
 };
 using TPtr = std::shared_ptr<QFTree>;
 inline void append_component(QFTree &q, const Simplex &vertices) {
-    q.dims.push_back(0);
+    if (!q.compact_storage)
+        q.dims.push_back(0);
     q.source_ids.push_back(-1);
     q.support_off.push_back(static_cast<i64>(q.supports.size()));
     q.facet_off.push_back(static_cast<i64>(q.facets.size()));
@@ -371,18 +575,178 @@ inline void append_component(QFTree &q, const Simplex &vertices) {
     ++q.ncomp;
 }
 inline void append_genuine(QFTree &q, i32 d, i64 source_id, const Simplex &support, const Simplex &facets) {
-    q.dims.push_back(d);
+    if (!q.compact_storage)
+        q.dims.push_back(d);
     q.source_ids.push_back(source_id);
     q.supports.insert(q.supports.end(), support.begin(), support.end());
     q.support_off.push_back(static_cast<i64>(q.supports.size()));
     q.facets.insert(q.facets.end(), facets.begin(), facets.end());
     q.facet_off.push_back(static_cast<i64>(q.facets.size()));
 }
-inline TPtr make_qftree(const KPtr &k, const APtr &a, bool word_index, bool keep_source) {
+// Certify the actual closed complex (or selected subcomplex), not its class
+// name or a graph-construction request. No absent clique closure is materialized:
+// the first missing candidate terminates the traversal.
+inline bool exact_flag_complex(const Complex &k, const std::vector<std::uint8_t> *mask = nullptr) {
+    if (mask && mask->size() != k.size())
+        throw std::invalid_argument("flag certificate mask length mismatch");
+    const auto ix = k.index();
+    Simplex vertices;
+    const auto vr = k.range(0);
+    for (auto id = vr.first; id < vr.second; ++id)
+        if (!mask || (*mask)[id])
+            vertices.push_back(k.verts[k.off[id]]);
+    std::unordered_map<u32, Simplex> higher;
+    const auto er = k.range(1);
+    for (auto id = er.first; id < er.second; ++id)
+        if (!mask || (*mask)[id]) {
+            const auto a = k.verts[k.off[id]], b = k.verts[k.off[id] + 1];
+            higher[a].push_back(b);
+        }
+    for (auto &kv : higher)
+        std::sort(kv.second.begin(), kv.second.end());
+    auto contains = [&](const Simplex &v) {
+        const auto it = ix.find(key(v));
+        return it != ix.end() && (!mask || (*mask)[it->second]);
+    };
+    Simplex prefix;
+    auto visit = [&](auto &&self, const Simplex &candidates) -> bool {
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto v = candidates[i];
+            prefix.push_back(v);
+            if (!contains(prefix)) {
+                prefix.pop_back();
+                return false;
+            }
+            Simplex next;
+            const auto it = higher.find(v);
+            if (it != higher.end()) {
+                const auto tail = candidates.begin() + i + 1;
+                // Scan the smaller side: root candidates may contain millions
+                // of isolated or sparse vertices, while v has few neighbors.
+                if (it->second.size() < candidates.size() - i - 1) {
+                    for (auto w : it->second)
+                        if (std::binary_search(tail, candidates.end(), w))
+                            next.push_back(w);
+                } else {
+                    for (auto w = tail; w != candidates.end(); ++w)
+                        if (std::binary_search(it->second.begin(), it->second.end(), *w))
+                            next.push_back(*w);
+                }
+            }
+            if (!self(self, next)) {
+                prefix.pop_back();
+                return false;
+            }
+            prefix.pop_back();
+        }
+        return true;
+    };
+    return visit(visit, vertices);
+}
+inline bool exact_flag_pair(const KPtr &k, const APtr &a) {
+    if (a && a->parent.get() != k.get())
+        throw std::invalid_argument("different source snapshot");
+    return exact_flag_complex(*k) && (!a || exact_flag_complex(*k, &a->mask));
+}
+inline TPtr with_compact_storage(const QFTree &q, bool enabled) {
+    auto out = std::make_shared<QFTree>(q);
+    if (enabled != out->compact_storage) {
+        if (enabled) {
+            out->compact_storage = true;
+            std::vector<i32>().swap(out->dims);
+        } else {
+            out->dims = out->logical_dimensions();
+            out->compact_storage = false;
+        }
+    }
+    out->validate_records();
+    return out;
+}
+inline TPtr with_additional_compression(const QFTree &q, bool enabled) {
+    auto out = std::make_shared<QFTree>(q);
+    if (enabled == q.additional_compression)
+        return out;
+    if (!enabled) {
+        auto targets = q.logical_facets();
+        out->facets.swap(targets);
+        std::vector<std::uint8_t>().swap(out->facet_patterns);
+        std::vector<u64>().swap(out->facet_block_index);
+        out->additional_compression = false;
+        out->validate_records();
+        return out;
+    }
+    // Flagness is a public construction eligibility check. The codec itself
+    // checks precisely the required record structure, and can decline savings.
+    q.validate_records();
+    if (!q.strictly_graded())
+        return out;
+    u64 total_bits = 0;
+    for (std::size_t id = 0; id < q.size(); ++id)
+        total_bits += QFTree::pattern_width(q.facet_arity(id));
+    std::vector<std::uint8_t> patterns(static_cast<std::size_t>((total_bits + 7) / 8), 0);
+    std::vector<u64> blocks;
+    blocks.reserve(q.size() ? 2 * ((q.size() - 1) / QFTree::facet_block_size) : 0);
+    u64 bit = 0, omitted = 0;
+    for (std::size_t id = 0; id < q.size(); ++id) {
+        if (id && id % QFTree::facet_block_size == 0) {
+            blocks.push_back(bit);
+            blocks.push_back(omitted);
+        }
+        const auto arity = q.facet_arity(id);
+        u32 count = 0, first = 0, second = 0;
+        if (arity >= 3)
+            for (u32 local = 0; local < arity; ++local)
+                if (q.facet_target(id, local) < q.ncomp) {
+                    if (++count == 1)
+                        first = local;
+                    else if (count == 2)
+                        second = local;
+                    else
+                        return out;
+                }
+        const u32 rank = count == 0 ? 0 : count == 1 ? 1 + first :
+                         1 + arity + second * (second - 1) / 2 + first;
+        const u32 width = QFTree::pattern_width(arity);
+        for (u32 j = 0; j < width; ++j)
+            patterns[(bit + j) / 8] |= static_cast<std::uint8_t>(((rank >> j) & 1U) << ((bit + j) % 8));
+        bit += width;
+        omitted += count;
+    }
+    const u64 metadata = patterns.size() + blocks.size() * sizeof(u64);
+    // Both in-memory array payload and the standalone file must become smaller.
+    // The two additional serialized vectors each have a uint64 length prefix.
+    if (omitted * sizeof(u32) <= metadata + 2 * sizeof(u64))
+        return out;
+    std::vector<u32> targets;
+    targets.reserve(q.facets.size() - static_cast<std::size_t>(omitted));
+    for (std::size_t id = 0; id < q.size(); ++id) {
+        const auto arity = q.facet_arity(id);
+        for (u32 local = 0; local < arity; ++local) {
+            const auto target = q.facet_target(id, local);
+            if (arity < 3 || target >= q.ncomp)
+                targets.push_back(target);
+        }
+    }
+    // Swapping releases the copied full target allocation on return; no raw
+    // target cache or original-capacity buffer survives in the encoded tree.
+    out->facets.swap(targets);
+    out->facet_patterns.swap(patterns);
+    out->facet_block_index.swap(blocks);
+    out->additional_compression = true;
+    out->validate_records();
+    return out;
+}
+inline TPtr make_qftree(const KPtr &k, const APtr &a, bool word_index, bool keep_source,
+                       int compact = -1) {
     auto q = std::make_shared<QFTree>();
     q->source_size = k->size();
     q->source_dimension = k->dimension;
     q->word_index = word_index;
+    if (compact < -1 || compact > 1)
+        throw std::invalid_argument("invalid compact storage selection");
+    // Every surviving simplex keeps all its local facet slots, including
+    // repeated constants. Their arity therefore determines its dimension.
+    q->compact_storage = compact != 0;
     if (a && a->parent.get() != k.get())
         throw std::invalid_argument("different source snapshot");
     const auto nc = a ? a->ncomp : 0;
@@ -488,12 +852,22 @@ inline StarPartition star_partition(const Complex &k, const Subcomplex &a) {
         ++part.counts[l];
     return part;
 }
-inline TPtr make_star_qftree(const KPtr &k, const APtr &a, const StarPartition &part, bool word_index) {
+inline TPtr make_star_qftree(const KPtr &k, const APtr &a, const StarPartition &part,
+                            bool word_index, int compact = -1) {
     if (!a || a->parent.get() != k.get())
         throw std::invalid_argument("star quotient requires a subcomplex of this complex");
     if (part.label.size() != k->size())
         throw std::invalid_argument("partition does not match the complex");
+    if (compact < -1 || compact > 1)
+        throw std::invalid_argument("invalid compact storage selection");
+    // The local ambient is the actual closed star. Its provenance IDs remain
+    // indices into global K; neither ambient nor subcomplex need be flag.
+    for (std::size_t s = 0; s < k->size(); ++s) {
+        if (part.label[s] > 3 || (part.label[s] == 3) != bool(a->mask[s]))
+            throw std::invalid_argument("partition collapsed cells do not match the subcomplex");
+    }
     auto q = std::make_shared<QFTree>();
+    q->compact_storage = compact != 0;
     q->source_size = k->size();
     q->source_dimension = k->dimension;
     q->word_index = word_index;
@@ -585,8 +959,8 @@ inline CPtr star_chain(const Complex &k, const Subcomplex &a, const QFTree &loca
                     const auto id = local.find_source(k.simplex(s));
                     if (id < 0)
                         throw std::logic_error("star simplex missing from the local tree");
-                    for (i64 p = local.facet_off[id]; p < local.facet_off[id + 1]; ++p) {
-                        const auto t = local.facets[p];
+                    for (u32 slot = 0; slot < local.facet_arity(id); ++slot) {
+                        const auto t = local.facet_target(id, slot);
                         if (t < local.ncomp) {
                             if (quotient && d == 1)
                                 col.push_back(t);
@@ -620,12 +994,12 @@ inline bool qf_map_valid(const QFTree &q, const QFTree &r, const std::vector<u32
             return false;
         if (id < q.ncomp && t >= r.ncomp)
             return false;
-        if (t >= r.ncomp && (r.dims[t] != q.dims[id] || r.support(t) != q.support(id)))
+        if (t >= r.ncomp && (r.cell_dimension(t) != q.cell_dimension(id) || r.support(t) != q.support(id)))
             return false;
-        if (q.dims[id] > 0)
-            for (u32 i = 0; i <= static_cast<u32>(q.dims[id]); ++i) {
-                auto f = image[q.facets[q.facet_off[id] + i]];
-                if (t < r.ncomp ? f != t : f != r.facets[r.facet_off[t] + i])
+        if (q.cell_dimension(id) > 0)
+            for (u32 i = 0; i <= static_cast<u32>(q.cell_dimension(id)); ++i) {
+                auto f = image[q.facet_target(id, i)];
+                if (t < r.ncomp ? f != t : f != r.facet_target(t, i))
                     return false;
             }
     }
@@ -644,8 +1018,8 @@ inline CollapseResult collapse_qftree(const QFTree &q, std::vector<u32> cells, b
         selected[id] = 1;
     }
     for (auto id : cells)
-        for (i64 p = q.facet_off[id]; p < q.facet_off[id + 1]; ++p)
-            if (!selected[q.facets[p]])
+        for (u32 local = 0; local < q.facet_arity(id); ++local)
+            if (!selected[q.facet_target(id, local)])
                 throw std::invalid_argument(
                     "collapse selection is not face-closed; use close=True explicitly");
     const auto nv = q.count(0);
@@ -661,7 +1035,7 @@ inline CollapseResult collapse_qftree(const QFTree &q, std::vector<u32> cells, b
     auto er = q.range(1);
     for (auto id = er.first; id < er.second; ++id)
         if (selected[id]) {
-            auto a = root(q.facets[q.facet_off[id]]), b = root(q.facets[q.facet_off[id] + 1]);
+            auto a = root(q.facet_target(id, 0)), b = root(q.facet_target(id, 1));
             if (a > b)
                 std::swap(a, b);
             parent[b] = a;
@@ -680,6 +1054,14 @@ inline CollapseResult collapse_qftree(const QFTree &q, std::vector<u32> cells, b
     r->source_size = q.source_size;
     r->source_dimension = q.source_dimension;
     r->word_index = q.word_index;
+    bool source_pair_unchanged = true;
+    for (std::size_t id = q.ncomp; id < q.size(); ++id)
+        if (selected[id]) {
+            source_pair_unchanged = false;
+            break;
+        }
+    r->flag_pair_certified = source_pair_unchanged && q.flag_pair_certified;
+    r->compact_storage = q.compact_storage;
     std::unordered_map<u32, u32> to_component;
     for (const auto &g : sorted) {
         to_component[g.first] = r->ncomp;
@@ -702,9 +1084,9 @@ inline CollapseResult collapse_qftree(const QFTree &q, std::vector<u32> cells, b
     for (std::size_t id = q.ncomp; id < q.size(); ++id)
         if (!selected[id]) {
             Simplex f;
-            for (i64 p = q.facet_off[id]; p < q.facet_off[id + 1]; ++p)
-                f.push_back(image[q.facets[p]]);
-            append_genuine(*r, q.dims[id], q.source_ids[id], q.support(id), f);
+            for (u32 local = 0; local < q.facet_arity(id); ++local)
+                f.push_back(image[q.facet_target(id, local)]);
+            append_genuine(*r, q.cell_dimension(id), q.source_ids[id], q.support(id), f);
         }
     if (q.archive) {
         r->archive = q.archive;
@@ -745,7 +1127,8 @@ struct Writer {
         U x = static_cast<U>(v);
         for (std::size_t i = 0; i < sizeof(T); ++i) {
             byte(static_cast<unsigned char>(x & 255), checksum);
-            x >>= 8;
+            if constexpr (sizeof(T) > 1)
+                x >>= 8;
         }
     }
     template <class T>
@@ -829,8 +1212,12 @@ inline void save_qftree(const QFTree &q, const std::filesystem::path &path) {
     qfio::Writer w(path);
     for (auto c : qfio::magic)
         w.byte(c);
-    w.scalar<u32>(1);
-    w.scalar<u32>((q.word_index ? 1U : 0U) | (q.archive ? 2U : 0U));
+    w.scalar<u32>(q.additional_compression ? 4U : 3U);
+    // Schema 3 makes dimension omission (bit 4) independent of the legacy
+    // flag-pair certificate (bit 8). New construction does not assert bit 8.
+    w.scalar<u32>((q.word_index ? 1U : 0U) | (q.archive ? 2U : 0U) |
+                  (q.compact_storage ? 4U : 0U) | (q.flag_pair_certified ? 8U : 0U) |
+                  (q.additional_compression ? 16U : 0U));
     w.scalar<u64>(q.source_size);
     w.scalar<i32>(q.source_dimension);
     w.scalar<u32>(q.ncomp);
@@ -842,6 +1229,10 @@ inline void save_qftree(const QFTree &q, const std::filesystem::path &path) {
     w.vec(q.facet_off);
     w.vec(q.component_vertices);
     w.vec(q.component_off);
+    if (q.additional_compression) {
+        w.vec(q.facet_patterns);
+        w.vec(q.facet_block_index);
+    }
     if (q.archive) {
         w.vec(q.archive->verts);
         w.vec(q.archive->off);
@@ -855,13 +1246,21 @@ inline TPtr load_qftree(const std::filesystem::path &path, std::size_t max_cells
     for (auto c : qfio::magic)
         if (r.byte() != c)
             throw std::invalid_argument("not a QFTREE04 binary file");
-    if (r.scalar<u32>() != 1)
+    const auto schema = r.scalar<u32>();
+    if (schema != 1 && schema != 2 && schema != 3 && schema != 4)
         throw std::invalid_argument("unsupported QF binary schema version");
     auto flags = r.scalar<u32>();
-    if (flags & ~3U)
+    if (flags & ~(schema == 1 ? 3U : schema == 4 ? 31U : 15U))
         throw std::invalid_argument("unsupported QF feature flags");
+    if (schema == 4 && !(flags & 16U))
+        throw std::invalid_argument("schema 4 requires additional facet compression");
+    if (schema == 2 && (flags & 4U) && !(flags & 8U))
+        throw std::invalid_argument("schema 2 compact storage requires a flag-pair certificate");
     auto q = std::make_shared<QFTree>();
     q->word_index = index_override < 0 ? bool(flags & 1U) : bool(index_override);
+    q->compact_storage = schema >= 2 && bool(flags & 4U);
+    q->flag_pair_certified = schema >= 2 && bool(flags & 8U);
+    q->additional_compression = schema == 4;
     q->source_size = r.scalar<u64>();
     q->source_dimension = r.scalar<i32>();
     q->ncomp = r.scalar<u32>();
@@ -875,6 +1274,10 @@ inline TPtr load_qftree(const std::filesystem::path &path, std::size_t max_cells
     q->facet_off = r.vec<i64>(static_cast<u64>(max_cells) + 1);
     q->component_vertices = r.vec<u32>();
     q->component_off = r.vec<i64>(static_cast<u64>(max_cells) + 1);
+    if (q->additional_compression) {
+        q->facet_patterns = r.vec<std::uint8_t>();
+        q->facet_block_index = r.vec<u64>();
+    }
     if (flags & 2U) {
         auto v = r.vec<u32>();
         auto o = r.vec<i64>(static_cast<u64>(max_cells) + 1);
@@ -883,6 +1286,11 @@ inline TPtr load_qftree(const std::filesystem::path &path, std::size_t max_cells
     }
     r.finish();
     q->validate_records();
+    if (q->flag_pair_certified && q->archive) {
+        const auto a = from_mask(q->archive, q->archive_mask, true);
+        if (!exact_flag_pair(q->archive, a))
+            throw std::invalid_argument("source archive contradicts flag-pair certificate");
+    }
     q->build_indices();
     return q;
 }

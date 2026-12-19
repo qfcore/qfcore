@@ -24,3 +24,13 @@ examples/output/
 .idea/
 .vscode/
 *~
+runs/
+# Local experiment executables and TeX scratch files
+/reproducibility/blocker_bench
+/reproducibility/local_blocker_bench
+/reproducibility/*.build.json
+/papers/*.aux
+/papers/*.log
+/papers/*.out
+/papers/*.toc
+/papers/*.synctex.gz

@@ -13,19 +13,36 @@
 namespace nextqf {
 using Id = std::int64_t;
 using Ids = std::vector<Id>;
-// One cell record. kind 0: simplex-type cell of dimension dim with an ordered
-// list of dim+1 local facets d_0..d_dim (a facet is either a (dim-1)-cell or a
-// vertex, the latter meaning a constant attaching map). kind 2: polygonal
-// 2-cell attached along the closed signed edge word `word` starting at `base`;
-// tokens are +(edge id+1) / -(edge id+1) so that edge 0 is distinguishable.
+// Simplex records retain all ordered source-facet occurrences, including
+// constants and repetitions. Dimension is their arity minus one (zero for an
+// empty list). A nonnegative base identifies a polygonal 2-cell; base == -1
+// identifies a simplex. Neither dimension nor kind needs a stored scalar.
 struct Cell {
     Id id;
-    int dim;
-    int kind;
     Ids facets;
     Id base = -1;
-    Ids word;
-}; // word: +(edge+1), -(edge+1)
+    Ids word; // signed tokens +(edge id+1) / -(edge id+1)
+    Cell(Id cell_id, int dimension, int cell_kind, Ids fs, Id start = -1, Ids ws = {})
+        : id(cell_id), facets(std::move(fs)), base(start), word(std::move(ws)) {
+        if (dimension < 0 || dimension > 64)
+            throw std::invalid_argument("cell dimension out of bounds");
+        if (cell_kind == 0) {
+            if (base != -1 || !word.empty())
+                throw std::invalid_argument("invalid simplicial record");
+            const auto arity = dimension == 0 ? 0 : static_cast<std::size_t>(dimension + 1);
+            if (facets.size() != arity)
+                throw std::invalid_argument("wrong number of local facets");
+        } else if (cell_kind == 2) {
+            if (dimension != 2 || base < 0 || !facets.empty())
+                throw std::invalid_argument("polygon requires dim 2, basepoint, and edge word");
+        } else
+            throw std::invalid_argument("unknown cell kind");
+    }
+    int kind() const noexcept { return base < 0 ? 0 : 2; }
+    int dimension() const noexcept {
+        return base >= 0 ? 2 : (facets.empty() ? 0 : static_cast<int>(facets.size() - 1));
+    }
+};
 // Receipt of an edit: removed/changed/created cell ids, the sparse map of
 // collapsed cells to their retained vertex (identity elsewhere), and the
 // number of records and facet occurrences actually visited (locality counters).
@@ -77,7 +94,7 @@ struct Editable {
         Ids v;
         v.reserve(cells.size());
         for (auto &[i, c] : cells)
-            if (d < 0 || c.dim == d)
+            if (d < 0 || c.dimension() == d)
                 v.push_back(i);
         std::sort(v.begin(), v.end());
         return v;
@@ -85,14 +102,14 @@ struct Editable {
     int dimension() const {
         int d = -1;
         for (auto &[i, c] : cells)
-            d = std::max(d, c.dim);
+            d = std::max(d, c.dimension());
         return d;
     }
     // Cells that the attaching data of c reference: facets for a simplex,
     // basepoint and word edges for a polygon.
     static Ids deps(const Cell &c) {
         Ids v;
-        if (c.kind == 2) {
+        if (c.kind() == 2) {
             v.push_back(c.base);
             for (Id w : c.word)
                 v.push_back(edge_id(w));
@@ -104,17 +121,17 @@ struct Editable {
     }
     Id face(Id id, int index) const {
         const auto &c = at(id);
-        if (c.dim == 0)
+        if (c.dimension() == 0)
             return id;
-        if (c.kind == 2)
+        if (c.kind() == 2)
             throw std::invalid_argument("polygon does not have simplex-local faces");
-        if (index < 0 || index > c.dim)
+        if (index < 0 || index > c.dimension())
             throw std::out_of_range("local facet index");
         return c.facets.at(index);
     }
     std::pair<Id, Id> endpoints(Id e) const {
         const auto &c = at(e);
-        if (c.dim != 1)
+        if (c.dimension() != 1)
             throw std::invalid_argument("word references a nonedge");
         return {c.facets[1], c.facets[0]};
     }
@@ -123,10 +140,10 @@ struct Editable {
     // with vertices absorbing further faces, and composability/closedness of
     // polygon words.
     void check(const Cell &c) const {
-        if (c.id < 0 || c.id == std::numeric_limits<Id>::max() || c.dim < 0 || c.dim > 64)
+        if (c.id < 0 || c.id == std::numeric_limits<Id>::max() || c.dimension() < 0 || c.dimension() > 64)
             throw std::invalid_argument("cell ID/dimension out of bounds");
-        if (c.kind == 2) {
-            if (c.dim != 2 || !c.facets.empty() || at(c.base).dim != 0)
+        if (c.kind() == 2) {
+            if (c.dimension() != 2 || !c.facets.empty() || at(c.base).dimension() != 0)
                 throw std::invalid_argument("polygon requires dim 2, basepoint, and edge word");
             Id cur = c.base;
             for (Id w : c.word) {
@@ -141,25 +158,25 @@ struct Editable {
                 throw std::invalid_argument("attaching path is not closed");
             return;
         }
-        if (c.kind != 0 || c.base != -1 || !c.word.empty())
+        if (c.kind() != 0 || c.base != -1 || !c.word.empty())
             throw std::invalid_argument("invalid simplicial record");
-        if (c.dim == 0) {
+        if (c.dimension() == 0) {
             if (!c.facets.empty())
                 throw std::invalid_argument("vertex has facets");
             return;
         }
-        if (c.facets.size() != static_cast<std::size_t>(c.dim + 1))
+        if (c.facets.size() != static_cast<std::size_t>(c.dimension() + 1))
             throw std::invalid_argument("wrong number of local facets");
         for (Id f : c.facets) {
             auto &x = at(f);
-            if (x.dim != c.dim - 1 && x.dim != 0)
+            if (x.dimension() != c.dimension() - 1 && x.dimension() != 0)
                 throw std::invalid_argument("facet dimension not codimension one or constant point");
-            if (x.kind == 2)
+            if (x.kind() == 2)
                 throw std::invalid_argument("higher simplex cannot use polygon as a local facet");
         }
-        if (c.dim >= 2)
-            for (int i = 0; i < c.dim; ++i)
-                for (int j = i + 1; j <= c.dim; ++j) {
+        if (c.dimension() >= 2)
+            for (int i = 0; i < c.dimension(); ++i)
+                for (int j = i + 1; j <= c.dimension(); ++j) {
                     Id a = face(c.facets[j], i), b = face(c.facets[i], j - 1);
                     if (a != b)
                         throw std::invalid_argument("codimension-two face identities fail");
@@ -231,7 +248,7 @@ struct Editable {
         if (!cascade && up.at(id).size())
             throw std::invalid_argument("cell is not maximal; use cascade=True");
         std::sort(out.begin(), out.end(),
-                  [&](Id a, Id b) { return at(a).dim != at(b).dim ? at(a).dim > at(b).dim : a > b; });
+                  [&](Id a, Id b) { return at(a).dimension() != at(b).dimension() ? at(a).dimension() > at(b).dimension() : a > b; });
         return out;
     }
     Change erase(Id id, bool cascade) {
@@ -240,7 +257,7 @@ struct Editable {
         ch.visited = order.size();
         for (Id i : order) {
             const auto &c = at(i);
-            ch.occurrences += c.kind == 2 ? c.word.size() + 1 : c.facets.size();
+            ch.occurrences += c.kind() == 2 ? c.word.size() + 1 : c.facets.size();
             unlink(c);
             up.erase(i);
             cells.erase(i);
@@ -263,7 +280,7 @@ struct Editable {
         std::unordered_set<Id> gone, affected;
         for (auto [a, b] : image) {
             at(a);
-            if (at(b).dim != 0)
+            if (at(b).dimension() != 0)
                 throw std::invalid_argument("collapse target must be a retained vertex");
             if (a != b)
                 gone.insert(a);
@@ -278,8 +295,8 @@ struct Editable {
         replacements.reserve(affected.size());
         for (Id id : affected) {
             Cell c = at(id);
-            ch.occurrences += c.kind == 2 ? c.word.size() + 1 : c.facets.size();
-            if (c.kind == 2) {
+            ch.occurrences += c.kind() == 2 ? c.word.size() + 1 : c.facets.size();
+            if (c.kind() == 2) {
                 auto p = image.find(c.base);
                 if (p != image.end())
                     c.base = p->second;
@@ -339,7 +356,7 @@ struct Editable {
         }
         std::map<Id, Id> reps;
         for (Id i : b)
-            if (at(i).dim == 0) {
+            if (at(i).dimension() == 0) {
                 Id r = d.find(i);
                 auto it = reps.find(r);
                 if (it == reps.end() || i < it->second)
@@ -353,7 +370,7 @@ struct Editable {
     Change identify_vertices(const std::vector<std::pair<Id, Id>> &pairs) {
         DSU d;
         for (auto [a, b] : pairs) {
-            if (at(a).dim || at(b).dim)
+            if (at(a).dimension() || at(b).dimension())
                 throw std::invalid_argument("point gluing requires vertices");
             d.join(a, b);
         }
@@ -387,12 +404,12 @@ struct Editable {
     std::vector<std::pair<Id, Id>> signed_boundary(Id id) const {
         auto &c = at(id);
         std::map<Id, Id> out;
-        if (c.kind == 2) {
+        if (c.kind() == 2) {
             for (Id w : c.word)
                 out[edge_id(w)] += w > 0 ? 1 : -1;
-        } else if (c.dim > 0)
+        } else if (c.dimension() > 0)
             for (std::size_t k = 0; k < c.facets.size(); ++k)
-                if (at(c.facets[k]).dim == c.dim - 1)
+                if (at(c.facets[k]).dimension() == c.dimension() - 1)
                     out[c.facets[k]] += k % 2 ? -1 : 1;
         std::vector<std::pair<Id, Id>> v;
         for (auto p : out)
@@ -410,14 +427,17 @@ struct Editable {
     std::size_t incidence_count() const {
         std::size_t n = 0;
         for (auto &[i, c] : cells)
-            n += c.kind == 2 ? c.word.size() + 1 : c.facets.size();
+            n += c.kind() == 2 ? c.word.size() + 1 : c.facets.size();
         return n;
     }
     static std::shared_ptr<Editable> from_qft(const qf::QFTree &q) {
         auto e = std::make_shared<Editable>();
         for (qf::u32 i = 0; i < q.size(); ++i) {
-            Ids fs(q.facets.begin() + q.facet_off[i], q.facets.begin() + q.facet_off[i + 1]);
-            e->insert(Cell{static_cast<Id>(i), q.dims[i], 0, std::move(fs), -1, {}});
+            Ids fs;
+            fs.reserve(q.facet_arity(i));
+            for (qf::u32 local = 0; local < q.facet_arity(i); ++local)
+                fs.push_back(q.facet_target(i, local));
+            e->insert(Cell{static_cast<Id>(i), q.cell_dimension(i), 0, std::move(fs), -1, {}});
         }
         e->epoch = 0;
         return e;
@@ -461,7 +481,7 @@ inline ops::Images images(const Editable &a, const Editable &b, const std::map<I
             Id t = it == im.end() ? i : it->second;
             if (t < 0)
                 out[d].push_back(-1);
-            else if (b.at(t).dim == static_cast<int>(d))
+            else if (b.at(t).dimension() == static_cast<int>(d))
                 out[d].push_back(y.index.at(t));
             else
                 out[d].push_back(-1);
@@ -483,15 +503,15 @@ inline bool cellular_map_valid(const Editable &a, const Editable &b, const std::
         const auto &c = a.at(i);
         Id tid = target(i);
         const auto &t = b.at(tid);
-        if (t.dim == 0) {
+        if (t.dimension() == 0) {
             for (Id f : Editable::deps(c))
                 if (target(f) != tid)
                     return false;
             continue;
         }
-        if (t.dim != c.dim || t.kind != c.kind)
+        if (t.dimension() != c.dimension() || t.kind() != c.kind())
             return false;
-        if (c.kind == 0) {
+        if (c.kind() == 0) {
             for (std::size_t j = 0; j < c.facets.size(); ++j)
                 if (target(c.facets[j]) != t.facets[j])
                     return false;
@@ -501,9 +521,9 @@ inline bool cellular_map_valid(const Editable &a, const Editable &b, const std::
             Ids word;
             for (Id w : c.word) {
                 Id f = target(Editable::edge_id(w));
-                if (b.at(f).dim == 0)
+                if (b.at(f).dimension() == 0)
                     continue;
-                if (b.at(f).dim != 1)
+                if (b.at(f).dimension() != 1)
                     return false;
                 word.push_back(w > 0 ? f + 1 : -f - 1);
             }
@@ -534,7 +554,7 @@ inline Glued glue(const std::vector<std::shared_ptr<Editable>> &parts,
                 c.id = m.at(i);
                 for (Id &f : c.facets)
                     f = m.at(f);
-                if (c.kind == 2) {
+                if (c.kind() == 2) {
                     c.base = m.at(c.base);
                     for (Id &w : c.word) {
                         Id t = m.at(Editable::edge_id(w)) + 1;
@@ -616,7 +636,7 @@ inline std::vector<Presentation> presentation(const Editable &e) {
         const auto &c = e.at(f);
         Ids w;
         Id root;
-        if (c.kind == 2) {
+        if (c.kind() == 2) {
             w = c.word;
             root = all.find(c.base);
         } else {
@@ -624,7 +644,7 @@ inline std::vector<Presentation> presentation(const Editable &e) {
             const int indices[] = {2, 0, 1};
             for (int j : indices) {
                 Id a = c.facets[j];
-                if (e.at(a).dim == 1)
+                if (e.at(a).dimension() == 1)
                     w.push_back((j == 1 ? -1 : 1) * (a + 1));
             }
         }

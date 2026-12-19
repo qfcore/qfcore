@@ -98,12 +98,13 @@ PYBIND11_MODULE(_native, m) {
     m.attr("version") = QF_PACKAGE_VERSION;
     m.attr("gudhi_version") = "3.13.0";
     m.attr("compiler") = __VERSION__;
+    m.attr("cell_record_bytes") = sizeof(Cell);
     py::class_<Cell>(m, "Cell")
         .def(py::init<Id, int, int, Ids, Id, Ids>(), py::arg("id"), py::arg("dimension"), py::arg("kind") = 0,
              py::arg("facets") = Ids{}, py::arg("base") = -1, py::arg("word") = Ids{})
         .def_readonly("id", &Cell::id)
-        .def_readonly("dimension", &Cell::dim)
-        .def_readonly("kind", &Cell::kind)
+        .def_property_readonly("dimension", &Cell::dimension)
+        .def_property_readonly("kind", &Cell::kind)
         .def_readonly("facets", &Cell::facets)
         .def_readonly("base", &Cell::base)
         .def_readonly("word", &Cell::word);
@@ -118,7 +119,7 @@ PYBIND11_MODULE(_native, m) {
         .def(py::init<>())
         .def_static("from_qft",
                     [](py::handle h) {
-                        auto q = getcap<qf::QFTree>(h, "qfcore.QFTree.v4");
+                        auto q = getcap<qf::QFTree>(h, "qfcore.QFTree.v5");
                         py::gil_scoped_release r;
                         return Editable::from_qft(*q);
                     })
@@ -156,6 +157,22 @@ PYBIND11_MODULE(_native, m) {
         .def("signed_boundary", &Editable::signed_boundary)
         .def("validate", &Editable::validate, py::call_guard<py::gil_scoped_release>())
         .def("incidence_count", &Editable::incidence_count)
+        .def("storage_statistics", [](const Editable &e) {
+            std::size_t facets = 0, words = 0;
+            for (const auto &[id, c] : e.cells) {
+                facets += c.facets.capacity() * sizeof(Id);
+                words += c.word.capacity() * sizeof(Id);
+            }
+            py::dict out;
+            out["cells"] = e.cells.size();
+            out["cell_record_bytes"] = sizeof(Cell);
+            out["cell_records_bytes"] = sizeof(Cell) * e.cells.size();
+            out["facet_capacity_bytes"] = facets;
+            out["word_capacity_bytes"] = words;
+            out["stored_dimension_entries"] = 0;
+            out["stored_kind_entries"] = 0;
+            return out;
+        })
         .def_readonly("epoch", &Editable::epoch)
         .def_readonly("next_id", &Editable::next_id)
         .def("reserve_ids",

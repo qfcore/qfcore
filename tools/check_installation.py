@@ -39,6 +39,7 @@ def main():
     k = qfcore.FlagComplex.from_graph(4, [(0, 1), (1, 2), (2, 3), (3, 0)], max_dim=1)
     a = k.induced_subcomplex([0, 1])
     q = k.quotient(a)
+    assert q.has_compact_storage and not q.has_flag_pair_certificate
     assert q.betti_numbers() == [1, 1]
     assert k.local_quotient(a).compact().betti_numbers() == [1, 1]
     target, cell_map = q.collapse([], return_map=True)
@@ -46,7 +47,20 @@ def main():
     with TemporaryDirectory(prefix="qf-install-") as directory:
         path = Path(directory) / "cycle.qft"
         q.save(path)
-        assert qfcore.QFTree.load(path).betti_numbers() == [1, 1]
+        assert int.from_bytes(path.read_bytes()[8:12], 'little') == 3
+        loaded = qfcore.QFTree.load(path)
+        assert loaded.has_compact_storage and loaded.betti_numbers() == [1, 1]
+        triangle = qfcore.FlagComplex()
+        triangle.insert((0, 1, 2))
+        boundary = triangle.subcomplex([len(s) <= 2 for s in triangle.simplices()])
+        hollow = triangle.quotient(boundary)
+        assert hollow.has_compact_storage and not hollow.is_strictly_graded()
+        assert hollow.storage_statistics()['dimension_bytes'] == 0
+        assert hollow.betti_numbers() == [1, 0, 1]
+        hollow.save(path)
+        restored = qfcore.QFTree.load(path)
+        assert restored.has_compact_storage and restored.cell_dimension(1) == 2
+        assert restored.betti_numbers() == [1, 0, 1]
         editable = EditableQF()
         v = editable.add_vertex()
         x, y = editable.add_edge(v, v), editable.add_edge(v, v)

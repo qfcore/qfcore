@@ -2,3 +2,12 @@
 *.qft binary
 *.png binary
 *.pdf binary
+
+# Preserve original historical observations and vendored source bytes.
+/reproducibility/blocker_results/*.csv binary
+/vendor/gudhi_include/** -text
+# Evidence manifests hash original bytes, including any CRLF line endings.
+/reproducibility/legacy_evidence/** -text
+/reproducibility/sage_results/** -text
+/reproducibility/local_compact_results/** -text
+/reproducibility/local_compact_smoke/** -text

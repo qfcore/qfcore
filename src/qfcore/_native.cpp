@@ -10,7 +10,7 @@ namespace {
 constexpr const char *K_NAME = "qfcore.Complex.v3";
 constexpr const char *A_NAME = "qfcore.Subcomplex.v3";
 constexpr const char *C_NAME = "qfcore.ChainComplex.v3";
-constexpr const char *T_NAME = "qfcore.QFTree.v4";
+constexpr const char *T_NAME = "qfcore.QFTree.v5";
 constexpr const char *B_NAME = "qfcore.Boundary.v3";
 using BPtr = std::shared_ptr<qf::Boundary>;
 struct PythonError {};
@@ -492,12 +492,12 @@ std::filesystem::path file_path(PyObject *obj) {
 PyObject *qft_new(PyObject *, PyObject *args) {
     QF_TRY
     PyObject *h, *a;
-    int index, archive;
-    if (!PyArg_ParseTuple(args, "OOpp", &h, &a, &index, &archive))
+    int index, archive, compact = -1;
+    if (!PyArg_ParseTuple(args, "OOpp|i", &h, &a, &index, &archive, &compact))
         return nullptr;
     auto k = get<qf::Complex>(h, K_NAME);
     auto sub = optional_sub(a, k);
-    auto q = native_run([&] { return qf::make_qftree(k, sub, index, archive); });
+    auto q = native_run([&] { return qf::make_qftree(k, sub, index, archive, compact); });
     return capsule(q, T_NAME);
     QF_CATCH
 }
@@ -505,22 +505,143 @@ PyObject *qft_info(PyObject *, PyObject *h) {
     QF_TRY
     auto q = get<qf::QFTree>(h, T_NAME);
     return Py_BuildValue(
-        "KiiKiiiKKKK", static_cast<unsigned long long>(q->size()), q->dimension(), static_cast<int>(q->ncomp),
+        "KiiKiiiKKKKiiiKKKK", static_cast<unsigned long long>(q->size()), q->dimension(), static_cast<int>(q->ncomp),
         static_cast<unsigned long long>(q->source_size), q->source_dimension, static_cast<int>(q->word_index),
         static_cast<int>(bool(q->archive)), static_cast<unsigned long long>(q->table_bytes()),
         static_cast<unsigned long long>(q->index_payload_bytes()),
-        static_cast<unsigned long long>(q->archive_bytes()), static_cast<unsigned long long>(q->trie.size()));
+        static_cast<unsigned long long>(q->archive_bytes()), static_cast<unsigned long long>(q->trie.size()),
+        static_cast<int>(q->compact_storage), static_cast<int>(q->flag_pair_certified),
+        static_cast<int>(q->additional_compression),
+        static_cast<unsigned long long>(q->facets.size() * sizeof(qf::u32)),
+        static_cast<unsigned long long>(q->facet_metadata_bytes()),
+        static_cast<unsigned long long>(q->omitted_facet_count()),
+        static_cast<unsigned long long>(q->logical_facet_count() * sizeof(qf::u32)));
+    QF_CATCH
+}
+// A logical dimension array is allocated only if explicitly requested. Its
+// separate owner, not QFTree, retains that compatibility view.
+PyObject *qft_array_value(const qf::TPtr &q, int which) {
+    switch (which) {
+    case 0:
+        if (q->compact_storage) {
+            auto out = std::make_shared<std::vector<qf::i32>>(q->logical_dimensions());
+            return buffer(*out, out);
+        }
+        return buffer(q->dims, q);
+    case 1: return buffer(q->source_ids, q);
+    case 2: return buffer(q->supports, q);
+    case 3: return buffer(q->support_off, q);
+    case 4:
+        if (q->additional_compression) {
+            auto out = std::make_shared<std::vector<qf::u32>>(q->logical_facets());
+            return buffer(*out, out);
+        }
+        return buffer(q->facets, q);
+    case 5: return buffer(q->facet_off, q);
+    case 6: return buffer(q->component_vertices, q);
+    case 7: return buffer(q->component_off, q);
+    case 8: return buffer(q->vertex_labels, q);
+    case 9: return buffer(q->vertex_images, q);
+    default: throw std::invalid_argument("unknown QF array index");
+    }
+}
+PyObject *qft_array(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    int which;
+    if (!PyArg_ParseTuple(args, "Oi", &h, &which))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    return qft_array_value(q, which);
     QF_CATCH
 }
 PyObject *qft_data(PyObject *, PyObject *h) {
     QF_TRY
     auto q = get<qf::QFTree>(h, T_NAME);
     return owned_tuple(
-        [&] { return buffer(q->dims, q); }, [&] { return buffer(q->source_ids, q); },
-        [&] { return buffer(q->supports, q); }, [&] { return buffer(q->support_off, q); },
-        [&] { return buffer(q->facets, q); }, [&] { return buffer(q->facet_off, q); },
-        [&] { return buffer(q->component_vertices, q); }, [&] { return buffer(q->component_off, q); },
-        [&] { return buffer(q->vertex_labels, q); }, [&] { return buffer(q->vertex_images, q); });
+        [&] { return qft_array_value(q, 0); }, [&] { return qft_array_value(q, 1); },
+        [&] { return qft_array_value(q, 2); }, [&] { return qft_array_value(q, 3); },
+        [&] { return qft_array_value(q, 4); }, [&] { return qft_array_value(q, 5); },
+        [&] { return qft_array_value(q, 6); }, [&] { return qft_array_value(q, 7); },
+        [&] { return qft_array_value(q, 8); }, [&] { return qft_array_value(q, 9); });
+    QF_CATCH
+}
+PyObject *qft_cell(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    Py_ssize_t id;
+    if (!PyArg_ParseTuple(args, "On", &h, &id))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    if (id < 0)
+        throw std::out_of_range("negative cell ID");
+    q->require_cell(id);
+    qf::Simplex members;
+    if (static_cast<std::size_t>(id) < q->ncomp)
+        members.assign(q->component_vertices.begin() + q->component_off[id],
+                       q->component_vertices.begin() + q->component_off[id + 1]);
+    return owned_tuple([&] { return PyLong_FromLong(q->cell_dimension(id)); },
+                       [&] { return PyLong_FromLongLong(q->source_ids[id]); },
+                       [&] { return uints(q->support(id)); },
+                       [&] { return uints(members); });
+    QF_CATCH
+}
+PyObject *qft_cell_dimension(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    Py_ssize_t id;
+    if (!PyArg_ParseTuple(args, "On", &h, &id))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    if (id < 0)
+        throw std::out_of_range("negative cell ID");
+    return PyLong_FromLong(q->cell_dimension(static_cast<std::size_t>(id)));
+    QF_CATCH
+}
+PyObject *qft_facets(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    Py_ssize_t id;
+    if (!PyArg_ParseTuple(args, "On", &h, &id))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    if (id < 0)
+        throw std::out_of_range("negative cell ID");
+    q->require_cell(id);
+    return uints(q->facet_row(id));
+    QF_CATCH
+}
+PyObject *qft_compact(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    int enabled;
+    if (!PyArg_ParseTuple(args, "Op", &h, &enabled))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    auto out = native_run([&] { return qf::with_compact_storage(*q, enabled); });
+    return capsule(out, T_NAME);
+    QF_CATCH
+}
+PyObject *qft_additional_compression(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h;
+    int enabled;
+    if (!PyArg_ParseTuple(args, "Op", &h, &enabled))
+        return nullptr;
+    auto q = get<qf::QFTree>(h, T_NAME);
+    auto out = native_run([&] { return qf::with_additional_compression(*q, enabled); });
+    return capsule(out, T_NAME);
+    QF_CATCH
+}
+PyObject *qft_subcomplex_is_flag(PyObject *, PyObject *args) {
+    QF_TRY
+    PyObject *h, *a;
+    if (!PyArg_ParseTuple(args, "OO", &h, &a))
+        return nullptr;
+    auto k = get<qf::Complex>(h, K_NAME);
+    auto sub = optional_sub(a, k);
+    const auto flag = native_run([&] { return !sub || qf::exact_flag_complex(*k, &sub->mask); });
+    return PyBool_FromLong(flag);
     QF_CATCH
 }
 PyObject *qft_range(PyObject *, PyObject *args) {
@@ -779,8 +900,8 @@ PyObject *star_partition(PyObject *, PyObject *args) {
 PyObject *qft_star_new(PyObject *, PyObject *args) {
     QF_TRY
     PyObject *h, *m, *l;
-    int index;
-    if (!PyArg_ParseTuple(args, "OOOp", &h, &m, &l, &index))
+    int index, compact = -1;
+    if (!PyArg_ParseTuple(args, "OOOp|i", &h, &m, &l, &index, &compact))
         return nullptr;
     auto k = get<qf::Complex>(h, K_NAME);
     auto a = optional_sub(m, k);
@@ -793,7 +914,7 @@ PyObject *qft_star_new(PyObject *, PyObject *args) {
             throw std::invalid_argument("invalid star label");
         ++part.counts[x];
     }
-    auto q = native_run([&] { return qf::make_star_qftree(k, a, part, index); });
+    auto q = native_run([&] { return qf::make_star_qftree(k, a, part, index, compact); });
     return capsule(q, T_NAME);
     QF_CATCH
 }
@@ -832,6 +953,13 @@ PyObject *build_info(PyObject *, PyObject *) {
 PyMethodDef methods[] = {{"qft_new", qft_new, METH_VARARGS, nullptr},
                          {"qft_info", qft_info, METH_O, nullptr},
                          {"qft_data", qft_data, METH_O, nullptr},
+                         {"qft_array", qft_array, METH_VARARGS, nullptr},
+                         {"qft_cell", qft_cell, METH_VARARGS, nullptr},
+                         {"qft_cell_dimension", qft_cell_dimension, METH_VARARGS, nullptr},
+                         {"qft_facets", qft_facets, METH_VARARGS, nullptr},
+                         {"qft_compact", qft_compact, METH_VARARGS, nullptr},
+                         {"qft_additional_compression", qft_additional_compression, METH_VARARGS, nullptr},
+                         {"qft_subcomplex_is_flag", qft_subcomplex_is_flag, METH_VARARGS, nullptr},
                          {"qft_range", qft_range, METH_VARARGS, nullptr},
                          {"qft_validate", qft_validate, METH_O, nullptr},
                          {"qft_regular", qft_regular, METH_O, nullptr},

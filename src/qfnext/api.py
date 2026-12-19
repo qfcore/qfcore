@@ -55,6 +55,15 @@ class EditableQF:
     def dimension(self):
         return self._handle.dimension()
 
+    def storage_statistics(self):
+        """Native record/vector payload; excludes indexes, allocator and RSS.
+
+        Dimensions come from complete simplex facet lists or polygon type.
+        The existing basepoint field determines type; no scalar dimension or
+        kind is stored. Counting vector capacities takes a pass over the cells.
+        """
+        return dict(self._handle.storage_statistics())
+
     def cell_ids(self, dimension=None):
         return tuple(self._handle.ids(-1 if dimension is None else _int(dimension, 'dimension')))
 
@@ -145,35 +154,44 @@ class EditableQF:
                      tuple(tuple(w) for w in p.relators), tuple(p.tree_edges),
                      tuple(p.relator_cells)) for p in n.presentation(self._handle))
 
-    def _arrays(self):
+    def _arrays(self, *, compact=True):
         ids = self.cell_ids()
         dims, kinds, bases, fs, fo, ws, wo = [], [], [], [], [0], [], [0]
         for i in ids:
             c = self.cell(i)
-            dims.append(c.dimension); kinds.append(c.kind); bases.append(c.base)
+            if not compact:
+                dims.append(c.dimension); kinds.append(c.kind)
+            bases.append(c.base)
             fs.extend(c.facets); fo.append(len(fs)); ws.extend(c.word); wo.append(len(ws))
-        arr = {k: np.asarray(v, dtype='<i8') for k, v in {
-            'ids': ids, 'dims': dims, 'kinds': kinds, 'bases': bases,
+        values = {
+            'ids': ids, 'bases': bases,
             'facets': fs, 'facet_offsets': fo, 'words': ws, 'word_offsets': wo,
-            'format': [1], 'next_id': [self._handle.next_id]}.items()}
+            'format': [2 if compact else 1], 'next_id': [self._handle.next_id]}
+        if not compact:
+            values.update(dims=dims, kinds=kinds)
+        arr = {k: np.asarray(v, dtype='<i8') for k, v in values.items()}
         digest = hashlib.sha256()
         for k in sorted(arr):
             digest.update(k.encode('ascii')); digest.update(arr[k].tobytes())
         arr['sha256'] = np.frombuffer(digest.digest(), dtype='u1')
         return arr
 
-    def save(self, path):
+    def save(self, path, *, compact=True):
         """Versioned numeric .qfe archive, SHA256 integrity, no pickle/no source K,A.
 
+        Version 2 omits redundant dimension and kind arrays by default.
+        compact=False writes the explicit version-1 format for older readers.
         Atomic rename, not guaranteed power-loss durability. O(N) serialization
         is not included in the locality claim.
         """
+        if not isinstance(compact, (bool, np.bool_)):
+            raise TypeError('compact must be boolean')
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=f'.{path.name}.', dir=path.parent)
         try:
             with os.fdopen(fd, 'wb') as f:
-                np.savez(f, **self._arrays())
+                np.savez(f, **self._arrays(compact=compact))
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
@@ -183,34 +201,46 @@ class EditableQF:
     @classmethod
     def load(cls, path, *, max_cells=5_000_000, max_bytes=2**31):
         with zipfile.ZipFile(path) as z:
-            if len(z.infolist()) != 11 or sum(x.file_size for x in z.infolist()) > max_bytes:
+            if len(z.infolist()) not in (9, 11) or sum(x.file_size for x in z.infolist()) > max_bytes:
                 raise ValueError('invalid archive members or expanded size limit')
         with np.load(path, allow_pickle=False) as z:
-            keys = {'ids','dims','kinds','bases','facets','facet_offsets','words','word_offsets',
+            common = {'ids','bases','facets','facet_offsets','words','word_offsets',
                     'format','next_id','sha256'}
-            if set(z.files) != keys:
+            keys = set(z.files)
+            if keys not in (common, common | {'dims','kinds'}) or len(z.files) != len(keys):
                 raise ValueError('unrecognized QFE fields')
             arr = {k: z[k] for k in keys}
         if any(v.ndim != 1 for v in arr.values()):
             raise ValueError('QFE arrays must be one-dimensional')
         if any(v.dtype != np.dtype('<i8') for k, v in arr.items() if k != 'sha256'):
             raise ValueError('unexpected QFE integer dtype')
-        if arr['format'].tolist() != [1] or len(arr['next_id']) != 1:
+        version = arr['format'].tolist()
+        if version not in ([1], [2]) or len(arr['next_id']) != 1:
             raise ValueError('unsupported QFE format')
+        if (version == [1]) != ('dims' in arr):
+            raise ValueError('QFE fields do not match format version')
         digest = hashlib.sha256()
         for k in sorted(keys - {'sha256'}):
             digest.update(k.encode('ascii')); digest.update(arr[k].tobytes())
         if arr['sha256'].dtype != np.dtype('u1') or digest.digest() != arr['sha256'].tobytes():
             raise ValueError('QFE integrity check failed')
         count = len(arr['ids'])
-        if count > max_cells or any(len(arr[k]) != count for k in ('dims','kinds','bases')):
+        columns = ('dims','kinds','bases') if version == [1] else ('bases',)
+        if count > max_cells or any(len(arr[k]) != count for k in columns):
             raise ValueError('QFE cell count/shape limit')
         if len(set(map(int, arr['ids']))) != count:
             raise ValueError('duplicate cell IDs')
         for off, val in [('facet_offsets', 'facets'), ('word_offsets', 'words')]:
             o = arr[off]
-            if len(o) != count + 1 or o[0] != 0 or o[-1] != len(arr[val]) or np.any(np.diff(o) < 0):
+            if (len(o) != count + 1 or o[0] != 0 or o[-1] != len(arr[val])
+                    or np.any(o < 0) or np.any(o > len(arr[val])) or np.any(np.diff(o) < 0)):
                 raise ValueError('invalid QFE offsets')
+        if version == [2]:
+            if np.any(arr['bases'] < -1):
+                raise ValueError('invalid QFE cell base/type')
+            arity = np.diff(arr['facet_offsets'])
+            arr['kinds'] = np.where(arr['bases'] >= 0, 2, 0)
+            arr['dims'] = np.where(arr['bases'] >= 0, 2, np.maximum(arity - 1, 0))
         out = cls()
         for j in sorted(range(count), key=lambda j: (arr['dims'][j], arr['ids'][j])):
             f = arr['facets'][arr['facet_offsets'][j]:arr['facet_offsets'][j+1]].tolist()

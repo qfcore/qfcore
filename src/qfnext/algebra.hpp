@@ -68,7 +68,7 @@ struct Cohomology {
         return r.second;
     }
     bool eval(int degree, const V &cochain, Id cell) const {
-        if (space->at(cell).dim != degree)
+        if (space->at(cell).dimension() != degree)
             return false;
         auto j = view.index.at(cell);
         return std::binary_search(cochain.begin(), cochain.end(), j);
@@ -133,7 +133,7 @@ struct Cohomology {
             return {};
         bool polygons = false;
         for (Id id : space->ids(2))
-            if (space->at(id).kind == 2) {
+            if (space->at(id).kind() == 2) {
                 polygons = true;
                 break;
             }
@@ -146,7 +146,7 @@ struct Cohomology {
         for (Id id : view.ids[n]) {
             auto &c = space->at(id);
             bool term = false;
-            if (c.kind == 2) {
+            if (c.kind() == 2) {
                 if (p == 0)
                     term = eval(0, a, c.base) && eval(2, b, id);
                 else if (q == 0)
