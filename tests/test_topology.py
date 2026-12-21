@@ -2,9 +2,8 @@ from pathlib import Path
 import random
 import numpy as np
 import pytest
-from qfcore import QFTree
-from qfnext import EditableQF, CellMap, glue_points
-from qfnext.controls import triangulated_torus, presentation_space, bouquet, simplicial_complex
+from qfcore import CellMap, EditableQF, QFTree, glue_points
+from qfcore import triangulated_torus, presentation_space, bouquet, simplicial_complex
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -166,3 +165,39 @@ def test_random_local_collapses_match_full_qft_facets_120_cases():
             assert editable.validate()
             original,correspond=target,updated;steps_checked+=1
     assert steps_checked>200
+
+
+def test_identification_preserves_occurrences_and_tracks_epoch():
+    q = EditableQF()
+    assert q.epoch == 0
+    a, b = q.add_vertex(), q.add_vertex()
+    edge = q.add_edge(a, b)
+    before = q.epoch
+    assert before == 3 and q.homology().betti == (1, 0)
+    assert q.epoch == before  # reading a snapshot does not edit topology
+    receipt = q.identify_vertices([(b, a)])
+    assert receipt.image == {a: a, b: a}
+    assert receipt.removed == [b] and receipt.changed == [edge]
+    assert q.epoch == before + 1 and q.validate()
+    assert q.cell(edge).facets == [a, a]
+    assert q.cofaces(a) == (a, edge)
+    assert q.boundary(edge) == () and q.homology().betti == (1, 1)
+
+    # A successful empty remap still invalidates outstanding maps.
+    epoch = q.epoch
+    empty = q.identify_vertices([])
+    assert not empty.image and not empty.removed and not empty.changed
+    assert q.epoch == epoch + 1 and q.cell(edge).facets == [a, a]
+    q.delete(edge)
+    assert q.epoch == epoch + 2 and q.validate()
+
+
+def test_rejected_identification_is_atomic():
+    q = EditableQF()
+    a, b = q.add_vertex(), q.add_vertex()
+    edge = q.add_edge(a, b)
+    before = q.epoch, q.cell_ids(), q.cell(edge).facets
+    with pytest.raises(ValueError, match="requires vertices"):
+        q.identify_vertices([(a, b), (a, edge)])
+    assert (q.epoch, q.cell_ids(), q.cell(edge).facets) == before
+    assert q.validate() and q.homology().betti == (1, 0)

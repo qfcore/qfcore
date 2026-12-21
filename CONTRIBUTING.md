@@ -3,7 +3,7 @@
 Set up a development install and run the tests:
 
 ```bash
-python -m pip install -e ".[test]"
+python -m pip install -e . "pytest>=7"
 python -m pytest -q
 ```
 

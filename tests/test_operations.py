@@ -3,7 +3,7 @@ import itertools
 import numpy as np
 import pytest
 import qfcore as qf
-from qfops import _ops as op
+from qfcore import _ops as op
 
 LIM = 2_000_000
 
@@ -111,7 +111,7 @@ def test_chain_map_negative_control():
 
 
 def test_public_induced_map_api():
-    from qfops.api import induced_homology_map
+    from qfcore import induced_homology_map
     _,_,Q=sphere()
     R,f=Q.collapse(Q.cell_ids(1),close=True,return_map=True)
     result=induced_homology_map(f)

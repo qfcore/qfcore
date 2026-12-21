@@ -15,7 +15,7 @@ component of the collapsed subcomplex.
 | Offset | Type | Meaning |
 |---:|---|---|
 | 0 | 8 bytes | ASCII `QFTREE04` |
-| 8 | uint32 | Schema version: 1 (legacy), 2 (written by 1.2.0), 3 (ordinary targets in 1.3.0) or 4 (additional target compression in 1.3.0) |
+| 8 | uint32 | Schema version: 1 (legacy), 2 (written by 1.2.0), 3 (ordinary targets since 1.3.0) or 4 (additional target compression since 1.3.0) |
 | 12 | uint32 | Feature flags: bit 0 word index, bit 1 source archive; schemas 2–4 also use bit 2 compact dimensions and bit 3 legacy flag-pair certification; schema 4 requires bit 4 additional target compression |
 | 16 | uint64 | Number of simplices in the original source |
 | 24 | int32 | Dimension of the original complex; -1 if it is empty |
@@ -100,7 +100,7 @@ not retain a source archive. A roundtrip preserves the local mode
 and certificate, but the format does not encode a separate certificate-scope
 tag or the untouched simplicial part of a hybrid quotient.
 
-Version 1.3.0 does not compute new legacy flag-pair certificates. An
+Since 1.3.0, constructors have stopped issuing legacy flag-pair certificates. An
 existing true certificate is retained when loading or changing storage layout.
 The opt-in check of `A` for additional compression does not assert the legacy
 flag-pair certificate.

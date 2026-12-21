@@ -1,8 +1,7 @@
 import random
 import pytest
-from qfnext import CellMap
-from qfnext import _native
-from qfnext.controls import triangulated_torus,presentation_space,compare_polygon_cups,simplicial_complex,bouquet
+from qfcore import CellMap, _editable
+from qfcore import triangulated_torus,presentation_space,compare_polygon_cups,simplicial_complex,bouquet
 
 
 def test_identical_matrices_different_rings():
@@ -32,7 +31,7 @@ def test_triangulated_torus_tree_naturality():
     receipt=q.collapse(q.fundamental_group()[0].tree_edges)
     ar,br=a.cohomology(),q.cohomology()
     f=CellMap(a,q,receipt.image)
-    pull=_native.pullback(ar._handle,br._handle,f.chain_images())
+    pull=_editable.pullback(ar._handle,br._handle,f.chain_images())
     assert ar.betti==br.betti==(1,2,1)
     for p,i,qdeg,j in br.table(positive_only=False):
         lhs=set()
@@ -95,7 +94,6 @@ def test_chain_map_is_not_a_certificate_of_cellular_map():
 
 def test_three_torus_exterior_ring_and_quotient_naturality():
     from itertools import product,permutations
-    from qfnext import EditableQF
     side=4
     def label(v):return sum((v[k]%side)*side**k for k in range(3))
     tetra=[]

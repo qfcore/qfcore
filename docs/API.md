@@ -1,11 +1,55 @@
 # API guide
 
-A space and the algebra computed from it are separate objects: homology,
-cohomology and chain complexes are snapshots computed on request.
-`qfcore.QFTree` is immutable; `qfnext.EditableQF` is mutable.
+A `qfcore.QFTree` is immutable. A `qfcore.EditableQF` supports in-place edits
+with stable IDs for surviving cells. Both compute algebraic snapshots on
+request. Recompute homology and cohomology after an edit.
 
 Section and proposition numbers refer to the preprint *A data structure for
 quotient flag complexes* (Sorokin, Levin, Beketov, Ayzenberg).
+
+## Upgrading from 1.3.0
+
+QFcore 1.3.2 removes the separate `qfnext` and `qfops` packages. There are no compatibility aliases. To port a
+script, keep the public names and change their import paths.
+
+Before upgrading, check for Python pickles of result objects. Pickles of
+`GroupPresentation` and `HomologyMapResult` made with 1.3.0 refer to retired
+module names and fail to load in a clean 1.3.2 environment. Export the fields
+you need from the original environment or recompute from QFT or QFE inputs.
+Keep `qfcore==1.3.0` for applications that still require the old imports.
+The previous test extra has been retired. Install pytest explicitly to run tests.
+
+| Previous module | 1.3.2 import |
+| --- | --- |
+| `qfnext`, `qfnext.api` | `from qfcore import EditableQF, CellMap, CohomologyRing, glue_points, ZigzagSession, map_zigzag` |
+| `qfnext.presentations` | `from qfcore import GroupPresentation, free_reduce, cyclic_reduce, inverse, substitute` |
+| `qfnext.controls` | `from qfcore import triangulated_torus, simplicial_complex, bouquet, presentation_space` |
+| `qfnext.orbits` | `from qfcore import OrbitSpace, orbit_space` |
+| `qfops.api` | `from qfcore import HomologyMapResult, induced_homology_map, freeze_matrices` |
+
+The package root also exports `HomologyResult`, `chain_complex`, `betti_numbers`,
+`boundary_matrix`, `signed_boundary`, `fan_subdivide_polygons`,
+`triangle_chain_model_equal` and `compare_polygon_cups`. Use `qfcore.__all__`
+to inspect the full list of public names.
+
+If you imported individual submodules, `qfnext.api` is now `qfcore.editable`,
+`qfops.api` is `qfcore.maps`, and `orbits`, `presentations` and `controls` are
+under `qfcore`. Use the public functions in place of private extension imports.
+
+For example, the identity collapse of a circle induces the identity in
+degrees zero and one. Convert the immutable result to an editable copy
+when you need in-place operations.
+
+```python
+from qfcore import FlagComplex, EditableQF, induced_homology_map
+
+K = FlagComplex.from_graph(4, [(0, 1), (1, 2), (2, 3), (3, 0)], max_dim=1)
+circle = K.quotient(K.induced_subcomplex([0, 1]))
+target, morphism = circle.collapse([], return_map=True)
+assert induced_homology_map(morphism).ranks == (1, 1)
+editable = EditableQF.from_qft(target)
+assert editable.homology().betti == (1, 1)
+```
 
 ## Compact storage
 
@@ -100,8 +144,7 @@ retained source-complex payload.
 ## Load a saved quotient
 
 ```python
-from qfcore import QFTree
-from qfnext import EditableQF
+from qfcore import EditableQF, QFTree
 Q = EditableQF.from_qft(QFTree.load('circle.qft'))
 Q.save('circle.qfe')
 Q = EditableQF.load('circle.qfe')
@@ -131,7 +174,7 @@ overhead; these numbers are not process memory usage.
 ## Change a space and keep its map
 
 ```python
-from qfnext import CellMap
+from qfcore import CellMap
 before = Q.clone()
 edge = Q.cell_ids(1)[0]
 receipt = Q.collapse([edge], close=True)
@@ -140,20 +183,27 @@ h = f.homology()
 ```
 
 `collapse` works in place. The returned receipt lists the removed, changed and
-created IDs, the image of each cell (unchanged cells map to themselves and are
-omitted), and counters of the records that were touched. The cost of taking a
+created IDs, image entries for the selection and counts of the records
+touched. The selection can include a fixed representative whose image is
+itself. Outside the selection the identity is implicit. A successful remap
+advances the epoch even for an empty selection. The cost of taking a
 full snapshot is counted separately. `CellMap` checks the ordered attaching
 data, which is a stronger condition than `dF = Fd`. Changing either endpoint
 invalidates an existing map, so keep clones of the spaces a map refers to.
 
 `delete(id)` requires a maximal cell. `delete(id, cascade=True)` also removes all
-cofaces, in a valid order. The reverse incidences record every attaching
-occurrence, including those whose coefficients cancel modulo two.
+cofaces, in a valid order. Reverse incidence lists contain distinct dependent
+cell IDs. Ordered facets and polygon words retain repeated occurrences,
+including those whose coefficients cancel modulo two.
+
+Serialize access to an editable instance during mutation. Native operations
+can release the Python interpreter lock. Use a separate clone for independent
+work and finish cloning before another thread edits the original.
 
 ## Point gluing and attaching a disc
 
 ```python
-from qfnext import glue_points
+from qfcore import glue_points
 R, inclusions = glue_points([Q1, Q2], [(0, vertex1, 1, vertex2)])
 R.attach_disk([(edge1, 1), (edge2, -1)], basepoint=vertex1_in_R)
 ```
@@ -167,7 +217,7 @@ supported.
 ## Orbit spaces of simplicial group actions
 
 ```python
-from qfnext import orbit_space
+from qfcore import orbit_space
 R = orbit_space(K, generators, invariant=A, subdivide='auto', search_limit=100_000)
 R.space             # EditableQF: one cell per orbit, one point per component of A/G
 R.ordering          # 'labels', 'orbits', 'search' or 'subdivision'
@@ -204,7 +254,12 @@ disables it). No local order is preserved when an element reverses an edge or
 rotates a triangle. In that case, or when the search fails, the barycentric
 subdivision is glued, with its vertices (the simplices of `K`) ordered by
 dimension (`'subdivision'`). `subdivide=False` raises `ValueError` instead, and
-`subdivide=True` always subdivides.
+`subdivide=True` always subdivides. Use a Python or NumPy boolean scalar
+or the string `'auto'`. Numeric values and arrays are rejected.
+
+The representatives, basepoints and `R.cell_of` refer to the original orbit
+table. An edit to `R.space` can remove a referenced cell. To keep the
+original correspondence available, make edits on `R.space.clone()`.
 
 The pointed realization of `R.space` is the orbit space |K|/G with each
 component of the image of |A| collapsed to its own point (Section 3.3 of the
@@ -225,11 +280,29 @@ number of simplices, or one saved before an insertion into `K`, raises
 
 ## Cohomology and fundamental group
 
+`simplicial_complex` requires integer vertex labels. Convert other labels
+using a one-to-one map to integers before constructing simplices.
+
+`bouquet(rank)` creates one vertex with a nonnegative integer number of
+loops. In `presentation_space(word, rank)`, each letter is a signed integer
+whose absolute value is in `1, ..., rank`. Negative signs reverse orientation.
+The empty word gives a constant attaching map. Zero is invalid as a letter.
+
+`free_reduce`, `inverse`, `cyclic_reduce` and `substitute` use nonzero integer
+letters and reject booleans and floats. They convert NumPy integers to Python
+integers before arithmetic. For example, `inverse((np.uint8(2),))` gives
+`(-2,)`. Generator numbers in a presentation are one-based indices into
+`edge_generators`. Substitution and simplification limits must be integers.
+
 `Q.cohomology()` returns an immutable snapshot over F₂. `H.betti`, `H.cocycles`,
 `H.cup(p, i, q, j)` and `H.table()` give the dimensions, representative cocycles
-and products. A product is returned as the list of basis indices in degree
-`p + q` with nonzero coefficient. `fill_limit`, `max_dimension` and
-`max_products` bound the cost of large computations.
+and products. A product is returned as a tuple of basis indices in degree
+`p + q` with nonzero coefficient. For editable homology and cohomology,
+`max_dimension` pads the output through the requested degree if necessary.
+A smaller value still computes the full complex. For example, the torus gives
+`(1, 2, 1)` with `max_dimension=0` and `(1, 2, 1, 0)` with `max_dimension=3`.
+Use `fill_limit` to limit reduction fill and `H.table(max_products=...)`
+to limit the number of requested cup products.
 `f.cohomology(verify_products=True)` also checks that the induced map preserves
 cup products.
 
@@ -241,7 +314,7 @@ presentations define isomorphic groups.
 ## Zigzag
 
 ```python
-from qfnext import EditableQF, ZigzagSession
+from qfcore import EditableQF, ZigzagSession
 circle = EditableQF()
 v = circle.add_vertex()
 e = circle.add_edge(v, v)

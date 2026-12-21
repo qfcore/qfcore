@@ -1,13 +1,11 @@
 include README.md LICENSE THIRD_PARTY_NOTICES.md
-include CHANGELOG.md
+include CHANGELOG.md RELEASING.md
 include pyproject.toml setup.py _build_support.py MANIFEST.in
 recursive-include licenses *.txt
 recursive-include src/qfcore *.py *.hpp *.cpp *.sha256 py.typed
-recursive-include src/qfops *.py *.hpp *.cpp
-recursive-include src/qfnext *.py *.hpp *.cpp
 recursive-include tests *.py *.qft *.qfe *.json
 recursive-include docs *.md
-recursive-include examples *.py
+recursive-include examples *.py *.ipynb
 include tools/check_installation.py tools/build_provenance.py tools/check_distributions.py
 include ci/install_boost_headers.sh
 include vendor/GUDHI_LICENSE vendor/README.md vendor/CORE_HEADERS.txt

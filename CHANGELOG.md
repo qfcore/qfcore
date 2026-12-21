@@ -1,6 +1,32 @@
 # Changelog
 
-## 1.3.0 - prepared locally
+## 1.3.2
+
+- Consolidate the existing algorithms in a single Python package.
+  Import the complete public API from `qfcore`. This includes `EditableQF`,
+  `OrbitSpace`, `orbit_space`, cellular maps, cohomology, zigzags, gluing,
+  group presentations and induced homology maps.
+- **Import migration required.** The `qfnext` and `qfops` import packages have been
+  retired without aliases. Update imports using the [migration guide](docs/API.md#upgrading-from-130).
+  Restart running Python kernels after upgrading. Migrate any pickles that
+  reference the retired modules before switching environments. Install
+  pytest explicitly for development. The former test extra is retired.
+- Reject invalid ranks and presentation letters, including the zero letter
+  that previously selected the inverse of the last generator.
+- Normalize integer word letters before inversion, reduction and substitution.
+  This avoids NumPy wraparound and rejects lossy conversions of invalid letters.
+- Reject noninteger simplex labels instead of merging them by conversion.
+  Preserve the first item of an iterator passed to a subdivided orbit lookup.
+- Respect NumPy boolean scalars for orbit subdivision and reject numeric or
+  array arguments. Clarify the degree padding of editable homology results,
+  orbit lookup snapshots, editable access and incidence semantics.
+- Add CPython 3.15 to the Intel and Apple Silicon macOS and both Linux
+  wheel targets. Check all 24 wheels and the source archive before release.
+- Check that wheel filenames and embedded compatibility tags agree.
+- Keep the native implementations private inside `qfcore`. The QFT and QFE
+  file formats and the ordered attachment conventions are unchanged.
+
+## 1.3.0
 
 - Add `additional_compression=False` to `quotient`, `local_quotient` and
   `to_qf_tree`. The default avoids flag recognition and the extra encoding pass.

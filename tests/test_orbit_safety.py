@@ -4,8 +4,7 @@ import importlib
 import numpy as np
 import pytest
 
-from qfcore import FlagComplex
-from qfnext import orbit_space
+from qfcore import FlagComplex, orbit_space
 
 
 def test_foreign_subcomplex_with_same_mask_length_is_rejected():
@@ -44,7 +43,7 @@ def test_invalid_limit_rejected_before_input_is_consumed(limit):
 
 
 def test_single_large_facet_is_rejected_without_enumerating_faces(monkeypatch):
-    module = importlib.import_module('qfnext.orbits')
+    module = importlib.import_module('qfcore.orbits')
     def forbidden(*args):
         raise AssertionError('must reject the facet before enumerating faces')
     monkeypatch.setattr(module, 'combinations', forbidden)

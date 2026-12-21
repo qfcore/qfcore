@@ -15,9 +15,8 @@ import struct
 import numpy as np
 import pytest
 
-from qfcore import FlagComplex, QFMap, QFTree
-from qfcore.homology import signed_boundary
-from qfnext import EditableQF
+from qfcore import EditableQF, FlagComplex, QFMap, QFTree
+from qfcore import signed_boundary
 
 
 DATA = Path(__file__).with_name("data")

@@ -32,9 +32,9 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 import numpy as np
-from qfcore import FlagComplex, Subcomplex
+from . import FlagComplex, Subcomplex
 
-from .api import EditableQF
+from .editable import EditableQF
 
 __all__ = ['OrbitSpace', 'orbit_space']
 
@@ -366,11 +366,12 @@ class OrbitSpace:
 
         For ``subdivided`` results, give a chain of simplices of K, or a single
         simplex of K for the vertex of sd K at its barycenter.  Otherwise give a
-        simplex of K, with its vertices in any order.
+        simplex of K, with its vertices in any order. IDs describe the space
+        at construction time and do not track later edits to the space.
         """
         if self.subdivided:
-            chain = simplex
-            if chain and isinstance(next(iter(chain)), (int, np.integer)):
+            chain = tuple(simplex)
+            if chain and isinstance(chain[0], (int, np.integer)):
                 chain = (chain,)
             key = tuple(sorted(self._k_index[tuple(sorted(map(_vertex, s)))] for s in chain))
         else:
@@ -408,7 +409,9 @@ def orbit_space(complex, generators, *, invariant=None, subdivide='auto',
     subcomplex is not invariant.  The group is not enumerated: orbits are computed
     from the generators.
     """
-    if subdivide not in ('auto', True, False):
+    if isinstance(subdivide, (bool, np.bool_)):
+        subdivide = bool(subdivide)
+    elif not isinstance(subdivide, str) or subdivide != 'auto':
         raise ValueError("subdivide must be 'auto', True or False")
     if isinstance(search_limit, (bool, np.bool_)) or not isinstance(search_limit, (int, np.integer)) \
             or search_limit < 0:

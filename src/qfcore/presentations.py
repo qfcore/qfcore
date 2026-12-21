@@ -1,13 +1,27 @@
 """Finite presentations, not a general fundamental-group recognition engine."""
 from dataclasses import dataclass
+from numbers import Integral
+
+
+def _integer(value, name):
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError(f'{name} must be an integer')
+    # Convert before negation or comparisons with unsigned and minimum-width
+    # signed scalars. Negating a fixed-width scalar can change the generator.
+    return int(value)
+
+
+def _letter(value):
+    x = _integer(value, 'generator')
+    if not x:
+        raise ValueError('zero is not a generator')
+    return x
 
 
 def free_reduce(word):
     out = []
     for x in word:
-        x = int(x)
-        if not x:
-            raise ValueError('zero is not a generator')
+        x = _letter(x)
         if out and out[-1] == -x:
             out.pop()
         else:
@@ -16,7 +30,7 @@ def free_reduce(word):
 
 
 def inverse(word):
-    return tuple(-x for x in reversed(word))
+    return tuple(-_letter(x) for x in word)[::-1]
 
 
 def cyclic_reduce(word):
@@ -29,9 +43,15 @@ def cyclic_reduce(word):
 
 
 def substitute(word, generator, replacement, max_length):
+    generator = _letter(generator)
+    max_length = _integer(max_length, 'max_length')
+    if max_length < 0:
+        raise ValueError('max_length must be nonnegative')
+    replacement = tuple(_letter(x) for x in replacement)
+    backward = tuple(-x for x in reversed(replacement))
     out = []
-    for x in word:
-        part = replacement if x == generator else inverse(replacement) if x == -generator else (x,)
+    for x in map(_letter, word):
+        part = replacement if x == generator else backward if x == -generator else (x,)
         if len(out) + len(part) > max_length:
             raise RuntimeError('Tietze word-length limit reached')
         for y in part:
@@ -56,10 +76,19 @@ class GroupPresentation:
         Returns original generator indices, relators and a replayable elimination
         log. The result need not be minimal or canonical.
         """
+        max_word_length = _integer(max_word_length, 'max_word_length')
+        max_eliminations = _integer(max_eliminations, 'max_eliminations')
         if max_word_length < 1 or max_eliminations < 0:
             raise ValueError('invalid simplification limit')
         generators = list(range(1, len(self.edge_generators) + 1))
-        relations = [cyclic_reduce(w) for w in self.relators if cyclic_reduce(w)]
+        relations = []
+        for word in self.relators:
+            letters = tuple(_letter(x) for x in word)
+            if any(abs(x) > len(generators) for x in letters):
+                raise ValueError('relator references an unknown generator')
+            reduced = cyclic_reduce(letters)
+            if reduced:
+                relations.append(reduced)
         log = []
         while len(log) < max_eliminations:
             candidates = []

@@ -15,8 +15,7 @@ def source_files(directory):
 def core_inputs():
     paths = {ROOT / name for name in ("pyproject.toml", "setup.py", "_build_support.py", "MANIFEST.in",
                                       "vendor/CORE_HEADERS.txt", "ci/install_boost_headers.sh")}
-    for name in ("qfcore", "qfops", "qfnext"):
-        paths |= source_files(ROOT / "src" / name)
+    paths |= source_files(ROOT / "src/qfcore")
     paths |= {ROOT / "vendor/gudhi_include" / name for name in
               (ROOT / "vendor/CORE_HEADERS.txt").read_text().splitlines() if name}
     return paths

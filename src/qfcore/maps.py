@@ -1,7 +1,7 @@
 """Convenience API for the shared native induced-map consumer (F2 only)."""
 from __future__ import annotations
 from dataclasses import dataclass
-from qfcore import QFMap
+from .qftree import QFMap
 from . import _ops as op
 
 

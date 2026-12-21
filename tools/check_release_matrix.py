@@ -26,17 +26,17 @@ def slot(name):
     return python, kinds.pop()
 
 VERSION = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/qfcore/_version.py"))["__version__"]
-EXPECTED = {(f"cp3{i}", a) for i in range(10, 15) for a in ("mac-arm64", "mac-x86_64", "linux-aarch64", "linux-x86_64")}
+EXPECTED = {(f"cp3{i}", a) for i in range(10, 16) for a in ("mac-arm64", "mac-x86_64", "linux-aarch64", "linux-x86_64")}
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
     wheels = sorted(directory.glob("*.whl"))
     archive = directory / f"qfcore-{VERSION}.tar.gz"
-    if len(wheels) != len(EXPECTED) or not archive.is_file() or len(list(directory.iterdir())) != 21:
-        sys.exit(f"Incomplete release: {len(wheels)} wheels, expected 20; matching sdist present: {archive.is_file()}")
+    if len(wheels) != len(EXPECTED) or not archive.is_file() or len(list(directory.iterdir())) != len(EXPECTED) + 1:
+        sys.exit(f"Incomplete release: {len(wheels)} wheels, expected {len(EXPECTED)}. Matching sdist present: {archive.is_file()}")
     actual = {slot(p.name) for p in wheels}
     if actual != EXPECTED:
         sys.exit(f"Incorrect release matrix. Missing: {EXPECTED - actual}; unexpected: {actual - EXPECTED}")
     for p in [archive, *wheels]:
         if inspect_archive(p, for_pypi=True)["version"] != VERSION:
             sys.exit(f"Wrong package version inside {p.name}")
-    print("Verified one sdist and all 20 distinct wheels")
+    print(f"Verified one sdist and all {len(EXPECTED)} distinct wheels")

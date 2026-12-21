@@ -7,17 +7,34 @@ import csv
 from email.parser import BytesParser
 import hashlib
 import io
+from itertools import product
 from pathlib import Path, PurePosixPath
 import tarfile
 import zipfile
 
-PACKAGES = {"qfcore", "qfnext", "qfops"}
+PACKAGES = {"qfcore"}
+EXTENSIONS = {"qfcore/_native", "qfcore/_editable", "qfcore/_ops"}
 FORBIDDEN = {"experiments", "runs", "results", "logs", "__pycache__", ".git", ".github", ".venv"}
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def check_wheel_tags(filename, tags):
+    """Compare the complete tag sets, including compressed platform lists."""
+    def expand(tag):
+        fields = tag.split("-")
+        require(len(fields) == 3 and all(part for field in fields for part in field.split(".")),
+                f"Invalid wheel tag: {tag}")
+        return set(product(*(field.split(".") for field in fields)))
+
+    tag = filename.removesuffix(".whl").rsplit("-", 3)
+    require(len(tag) == 4, f"Missing wheel filename tags: {filename}")
+    expected = expand("-".join(tag[1:]))
+    actual = {item for value in tags for item in expand(value)}
+    require(expected == actual, f"Filename and internal wheel tags differ: {filename}")
 
 
 def inspect_archive(path, *, for_pypi=False):
@@ -47,7 +64,8 @@ def inspect_archive(path, *, for_pypi=False):
     metadata = BytesParser().parsebytes(files[metadata_paths[0]])
     require(metadata["Name"] == "qfcore", "Wrong distribution name")
     reqs = metadata.get_all("Requires-Dist", [])
-    require(any(r.startswith("numpy") for r in reqs), "Missing NumPy requirement")
+    require(not metadata.get_all("Provides-Extra"), "Unexpected extras in core release")
+    require(reqs == ["numpy>=1.23"], f"Unexpected core runtime requirements: {reqs}")
     require(not any(any(n in r.lower() for n in ("psutil", "matplotlib", "pandas")) for r in reqs), "Unexpected dependency in metadata")
     prefix = "" if wheel else "src/"
     tree = ast.parse(files[prefix + "qfcore/_version.py"].decode())
@@ -60,7 +78,9 @@ def inspect_archive(path, *, for_pypi=False):
         require({r for r in roots if not r.endswith(".dist-info")} == PACKAGES, f"Unexpected wheel packages: {roots}")
         require(not any(n.endswith((".cpp", ".hpp", ".h", ".qft")) for n in files), "Source/test data leaked into wheel")
         extensions = [n for n in files if n.endswith((".so", ".pyd"))]
-        require(len(extensions) == 3, f"Expected three native extensions, got {extensions}")
+        names = {name.split(".", 1)[0] for name in extensions}
+        require(len(extensions) == len(EXTENSIONS) and names == EXTENSIONS,
+                f"Unexpected native extension inventory: {extensions}")
         record_name = next(n for n in files if n.endswith(".dist-info/RECORD"))
         rows = list(csv.reader(io.StringIO(files[record_name].decode())))
         require({r[0] for r in rows} == set(files), "RECORD inventory mismatch")
@@ -73,10 +93,14 @@ def inspect_archive(path, *, for_pypi=False):
         wheel_info = BytesParser().parsebytes(files[next(n for n in files if n.endswith(".dist-info/WHEEL"))])
         tags = wheel_info.get_all("Tag", [])
         require(tags, "No wheel tags")
+        check_wheel_tags(path.name, tags)
         if for_pypi:
             require(all(not t.rsplit("-", 1)[-1].startswith("linux_") for t in tags),
                     "Local linux_* wheel is not a portable PyPI wheel; build with cibuildwheel")
     else:
+        packages = {n[4:-len("/__init__.py")] for n in files
+                    if n.startswith("src/") and n.endswith("/__init__.py")}
+        require(packages == PACKAGES, f"Unexpected source packages: {packages}")
         require("tests/test_distribution.py" in files, "Core sdist lost its regression suite")
         allowed_headers = set(files["vendor/CORE_HEADERS.txt"].decode().splitlines())
         actual_headers = {n.removeprefix("vendor/gudhi_include/") for n in files if n.startswith("vendor/gudhi_include/")}

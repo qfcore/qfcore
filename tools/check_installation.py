@@ -28,13 +28,18 @@ def main():
                 raise RuntimeError(f"Not a core-only environment: {name} is installed")
     sys.meta_path.insert(0, BlockUndeclared())
     import qfcore
-    import qfnext
-    import qfops
-    from qfnext import EditableQF, ZigzagSession
-    from qfops.api import induced_homology_map
-    assert qfcore.__version__ == qfnext.__version__ == qfops.__version__ == version("qfcore")
-    assert qfnext._native.version == qfcore.__version__
-    assert qfops._ops.version == qfcore.__version__
+    from qfcore import EditableQF, ZigzagSession, induced_homology_map, orbit_space
+    assert qfcore.__version__ == version("qfcore")
+    assert qfcore._editable.version == qfcore._ops.version == qfcore.__version__
+    assert all(getattr(qfcore, name) is not None for name in qfcore.__all__)
+    if args.core_only:
+        for retired in ("qfnext", "qfops"):
+            assert importlib.util.find_spec(retired) is None, retired
+    rotation = {0: 1, 1: 2, 2: 0}
+    orbit = orbit_space([(0, 1), (1, 2), (0, 2)], [rotation])
+    assert isinstance(orbit, qfcore.OrbitSpace)
+    assert isinstance(orbit.space, EditableQF)
+    assert orbit.space.homology().betti == (1, 1)
     assert qfcore.self_test(verbose=False)
     k = qfcore.FlagComplex.from_graph(4, [(0, 1), (1, 2), (2, 3), (3, 0)], max_dim=1)
     a = k.induced_subcomplex([0, 1])

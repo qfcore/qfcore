@@ -8,8 +8,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from qfcore import FlagComplex, LocalQuotient, QFTree
-from qfnext import EditableQF
+from qfcore import EditableQF, FlagComplex, LocalQuotient, QFTree
 
 
 def _torus(side=4):

@@ -10,8 +10,7 @@ from itertools import combinations
 import numpy as np
 import pytest
 
-from qfcore import FlagComplex, QFMap, QFTree
-from qfnext import CellMap, EditableQF
+from qfcore import CellMap, EditableQF, FlagComplex, QFMap, QFTree
 
 
 def _torus(*, flag=True):

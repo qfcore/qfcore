@@ -1,4 +1,7 @@
-# Compact storage in 1.3.0
+# Compact storage
+
+QFcore 1.3.2 retains the storage rules introduced in 1.3.0. The measurements
+below identify the release used for each experiment.
 
 `K.quotient(A)` uses a compact native QF table for every valid simplex-type
 input. The default `compact=None` and explicit `compact=True` both remove the
@@ -89,10 +92,9 @@ The measured cost can be substantial. In the version 1.3.0 experiment on an
 from 82,224 to 74,962 bytes (8.83%), while median construction rose from 2.52
 to 62.60 ms and loading from 1.67 to 64.66 ms. These are 11-repeat measurements
 on Python 3.13.3/macOS arm64 with the word trie and source archive disabled;
-they are not process-memory measurements. The full
-[native comparison](../reproducibility/additional_compression_results/README.md)
-also includes smaller savings and cases where packing is declined. This
-tradeoff is why additional compression is opt-in.
+the numbers describe native payload and elapsed time. Other inputs in that
+study saved fewer bytes or declined packing. Additional compression remains
+opt-in.
 
 ## Local closed-star quotients
 
@@ -203,25 +205,28 @@ cell access and native topology algorithms use derived dimensions directly. Read
 array spends the omitted 4N bytes in its Python view. Other array properties
 do not implicitly create it.
 
-Schema-1 and schema-2 QFT files remain readable. Version 1.3.0 writes schema 3,
+Schema-1 and schema-2 QFT files remain readable. QFcore 1.3.2 writes schema 3,
 which separates dimension omission from the historical flag-pair certificate,
 or schema 4 when additional target compression is active. Loading preserves
-the file's storage mode. Older installations cannot read these schemas. See
+the file's storage mode. Versions up to 1.2.0 cannot read schemas 3 and 4. See
 [QFT_FORMAT.md](QFT_FORMAT.md).
 
 ## Reproduction
 
-Run the correctness suite with `python -m pytest -q`. The repository includes
-`reproducibility/compact_storage.py` for compact-versus-explicit native payload,
-file-size and timing comparisons. For example:
+Run the correctness suite with `python -m pytest -q`. To inspect the current
+native storage layouts and verify the ordered facets, run these examples
+from the checkout after installing the package.
 
 ```bash
-python reproducibility/compact_storage.py --out runs/compact.json
+python examples/compact_quotient.py
+python examples/additional_compression.py
 ```
 
-The memory optimization makes no blanket speed claim. Version 1.3.0 removes
-the former construction-time flag check; the archived 1.2.0 timings below
-include that check and do not measure the current construction path.
+## Historical measurements
+
+Version 1.3.0 removed the construction-time flag check for dimension omission.
+The archived 1.2.0 timings below include that check. Measure construction
+separately on the version you use.
 
 The historical 1.2.0 local run (CPython 3.13, macOS arm64, 21 repetitions)
 measured the following native payloads with the optional word trie disabled. Necessary

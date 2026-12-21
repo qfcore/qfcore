@@ -13,8 +13,8 @@ import os
 import tempfile
 import zipfile
 import numpy as np
-from qfops import _ops
-from . import _native as n
+from . import _ops
+from . import _editable as n
 from .presentations import GroupPresentation
 
 
@@ -40,7 +40,7 @@ class EditableQF:
 
     @classmethod
     def from_qft(cls, qft):
-        from qfcore import QFTree
+        from .qftree import QFTree
         if not isinstance(qft, QFTree):
             raise TypeError('expected qfcore.QFTree')
         return cls(n.Editable.from_qft(qft._handle))

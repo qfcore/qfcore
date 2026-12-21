@@ -20,15 +20,14 @@ by Konstantin Sorokin, Aleksandr Levin, Maxim Beketov and Anton Ayzenberg.
 ## Installation
 
 ```bash
-python -m pip install qfcore
+python -m pip install "qfcore==1.3.2"
 ```
 
-Python 3.10 or newer is required; the only runtime dependency is NumPy. The
-release workflow targets CPython 3.10–3.14 on Linux (x86_64, aarch64) and macOS
-(x86_64, arm64). Each platform needs its own wheel. The local 1.3.0 kit currently
-contains the tested CPython 3.13 macOS arm64 wheel; the other targets need their
-CI builds before their wheels are available. Native Windows is not a release
-target; use WSL2. See [Unix builds and the portable Git bundle](docs/UNIX_RELEASE.md).
+QFcore requires Python 3.10 or newer and NumPy. The release workflow targets
+CPython 3.10–3.15 on Linux (x86_64, aarch64) and macOS (x86_64, arm64).
+Wheel availability depends on the platform and Python version. To use this
+checkout before a wheel is available, follow the source instructions below.
+On Windows, use WSL2. See [Unix builds](https://github.com/qfcore/qfcore/blob/main/docs/UNIX_RELEASE.md).
 
 Building from source requires a C++17 compiler, the Python development headers
 and the Boost headers (Boost 1.71 or newer). On Debian/Ubuntu:
@@ -44,9 +43,21 @@ Boost is installed elsewhere, set `BOOST_INCLUDE` to the directory that contains
 `vendor/`. See [docs/INSTALLATION.md](https://github.com/qfcore/qfcore/blob/main/docs/INSTALLATION.md)
 for optional dependencies and platform details.
 
-One distribution installs three import packages: `qfcore` (flag complexes and
-QF-trees), `qfnext` (editable complexes, maps, cohomology, π₁, zigzag, orbit
-spaces) and `qfops` (induced maps on the homology of QF-trees).
+## Upgrading from 1.3.0
+
+Version 1.3.2 consolidates the existing functionality in one Python package,
+`qfcore`. Import the immutable and editable representations and their
+algorithms together.
+
+```python
+from qfcore import FlagComplex, QFTree, EditableQF, orbit_space, induced_homology_map
+```
+
+The old top-level packages `qfnext` and `qfops` have been removed without aliases. Update
+imports in scripts and notebooks, then restart running kernels. Existing
+`.qft` and `.qfe` files remain readable. Python pickles that refer to
+retired modules require migration in the original environment. See the
+[import migration guide](https://github.com/qfcore/qfcore/blob/main/docs/API.md#upgrading-from-130).
 
 ## Examples
 
@@ -71,7 +82,7 @@ traversal and further quotients do not compute homology. With
 `K.quotient(A, keep_source=True)` the original pair is stored as well;
 otherwise it cannot be recovered from the quotient.
 
-Version 1.3.0 uses compact storage for every valid simplex-type QF-tree,
+Since version 1.3.0, QFcore has used compact storage for every valid simplex-type QF-tree,
 including nonflag inputs, dimension-capped complexes and repeated quotients.
 It derives each cell dimension from its ordered facet count instead of storing
 a separate 32-bit dimension, saving four bytes per cell in the native topology
@@ -90,7 +101,7 @@ Facet arity also recovers dimensions for hollow cells and rank skips; no
 flag-pair check or strict gradedness is required. Reading `Q.dims` explicitly
 creates a read-only NumPy dimension array; native traversal and individual
 cell access do not create it.
-See [compact storage](docs/COMPACT_STORAGE.md) for scope, costs and measurements.
+See [compact storage](https://github.com/qfcore/qfcore/blob/main/docs/COMPACT_STORAGE.md) for scope, costs and measurements.
 
 The separate `additional_compression=True` option tries to omit reconstructible
 constant facet targets. It checks that the collapsed subcomplex `A` is flag;
@@ -112,7 +123,7 @@ can come with slower traversal. The same option is available for local quotients
 ### Editable complexes
 
 ```python
-from qfnext import EditableQF
+from qfcore import EditableQF
 
 T = EditableQF()
 v = T.add_vertex()
@@ -176,7 +187,7 @@ The local tree saves four bytes per local cell while preserving every ordered
 attachment, even when the closed star or collapsed subcomplex is nonflag.
 `L.compact()` independently discards the full source and
 keeps the exact frontier pushout; its tree alone does not contain the untouched
-part. See [compact storage](docs/COMPACT_STORAGE.md) for the topology argument
+part. See [compact storage](https://github.com/qfcore/qfcore/blob/main/docs/COMPACT_STORAGE.md) for the topology argument
 and the difference between logical record budgets and measured byte payloads.
 
 ### Orbit spaces
@@ -187,7 +198,7 @@ enumerated. Each component of the image of an invariant subcomplex `A` is
 collapsed to its own point.
 
 ```python
-from qfnext import orbit_space
+from qfcore import orbit_space
 
 octahedron = [(a, b, c) for a in (0, 1) for b in (2, 3) for c in (4, 5)]
 antipodal = {0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4}
@@ -249,17 +260,16 @@ L(5, 2) above the direct result has 24 cells; the subdivided one has 528.
 - [Installation](https://github.com/qfcore/qfcore/blob/main/docs/INSTALLATION.md)
 - [Repository layout](https://github.com/qfcore/qfcore/blob/main/docs/ARCHITECTURE.md)
 
-Runnable examples are in `examples/`, including the [release tour](examples/01-QFcore-release-tour.ipynb).
+Runnable examples are in `examples/`, including the [release tour](https://github.com/qfcore/qfcore/blob/main/examples/01-QFcore-release-tour.ipynb).
 
 ## Development
 
-Version 1.3.0 generalizes compact storage to all valid simplex-type QF-trees
-and removes redundant dimension and kind fields from editable records. It also
-adds optional compression of constant facet targets for flag subcomplexes.
+Version 1.3.2 unifies the public API under `qfcore`. It retains the compact
+storage and optional facet compression introduced in version 1.3.0.
 See [CHANGELOG.md](https://github.com/qfcore/qfcore/blob/main/CHANGELOG.md) for the release changes. The package and its core tests are released separately from the manuscript and benchmark research archive.
 
 ```bash
-python -m pip install -e ".[test]"
+python -m pip install -e . "pytest>=7"
 python -m pytest -q
 ```
 

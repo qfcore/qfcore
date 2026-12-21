@@ -3,9 +3,8 @@ from pathlib import Path
 import hashlib
 import numpy as np
 import pytest
-from qfnext import EditableQF, CellMap, orbit_space
-from qfnext import _native
-from qfnext.controls import simplicial_complex, presentation_space, triangulated_torus
+from qfcore import CellMap, EditableQF, _editable, orbit_space
+from qfcore import simplicial_complex, presentation_space, triangulated_torus
 
 DATA = Path(__file__).parent / 'data'
 
@@ -104,8 +103,8 @@ def test_authenticated_malformed_records_are_rejected(corruption, tmp_path):
 
 def test_constructor_validates_declared_dimension_before_discarding_it():
     with pytest.raises(ValueError, match='facets'):
-        _native.Cell(4, 3, 0, [0, 0, 0])
+        _editable.Cell(4, 3, 0, [0, 0, 0])
     with pytest.raises(ValueError, match='polygon'):
-        _native.Cell(4, 3, 2, [], 0, [])
+        _editable.Cell(4, 3, 2, [], 0, [])
     with pytest.raises(ValueError, match='kind'):
-        _native.Cell(4, 2, 1, [0, 0, 0])
+        _editable.Cell(4, 2, 1, [0, 0, 0])

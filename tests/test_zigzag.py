@@ -2,8 +2,8 @@ import math
 import random
 from collections import Counter
 import pytest
-from qfnext import EditableQF,CellMap,ZigzagSession,map_zigzag
-from qfnext.controls import bouquet,presentation_space,simplicial_complex
+from qfcore import CellMap, EditableQF, ZigzagSession, _ops, map_zigzag
+from qfcore import bouquet,presentation_space,simplicial_complex
 
 
 def reference_diagram(states,directions):
@@ -12,7 +12,6 @@ def reference_diagram(states,directions):
     arrows=[]
     for k,d in enumerate(directions):
         s,t=(k,k+1) if d>0 else (k+1,k)
-        from qfops import _ops
         f=CellMap(states[s],states[t]).chain_images(maxdim)
         assert _ops.chain_map_valid(hs[s]._chain,hs[t]._chain,f,1000000)
         arrows.append(_ops.induced(hs[s]._handle,hs[t]._handle,f))

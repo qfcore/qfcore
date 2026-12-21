@@ -1,12 +1,13 @@
 """Deterministic spaces and an independent fan subdivision for word attachments."""
 from itertools import combinations
-from .api import EditableQF
+from .editable import EditableQF, _int
 
 
 def simplicial_complex(maximal_simplices):
+    """Build the face closure of simplices with distinct integer vertex labels."""
     simplices = set()
     for simplex in maximal_simplices:
-        simplex = tuple(sorted(map(int, simplex)))
+        simplex = tuple(sorted(_int(v, "vertex") for v in simplex))
         if len(set(simplex)) != len(simplex) or not simplex:
             raise ValueError('nonempty simplex with distinct vertices required')
         for k in range(1,len(simplex)+1):
@@ -31,14 +32,26 @@ def triangulated_torus(side=4):
 
 
 def bouquet(rank=2):
-    q=EditableQF();v=q.add_vertex();edges=[q.add_edge(v,v) for _ in range(rank)]
-    return q,v,edges
+    """One vertex with a nonnegative integer number of loops."""
+    rank = _int(rank, "rank")
+    if rank < 0:
+        raise ValueError("rank must be nonnegative")
+    q = EditableQF()
+    v = q.add_vertex()
+    return q, v, [q.add_edge(v, v) for _ in range(rank)]
 
 
-def presentation_space(word=(1,2,-1,-2),rank=2):
-    q,v,edges=bouquet(rank)
-    disk=q.attach_disk([(edges[abs(w)-1],1 if w>0 else -1) for w in word],basepoint=v)
-    return q,v,edges,disk
+def presentation_space(word=(1, 2, -1, -2), rank=2):
+    """Attach a disk along signed generator numbers from 1 through rank."""
+    q, v, edges = bouquet(rank)
+    path = []
+    for letter in word:
+        w = _int(letter, "generator")
+        if not 1 <= abs(w) <= len(edges):
+            raise ValueError("generator must have absolute value between 1 and rank")
+        path.append((edges[abs(w) - 1], 1 if w > 0 else -1))
+    disk = q.attach_disk(path, basepoint=v)
+    return q, v, edges, disk
 
 
 def fan_subdivide_polygons(q):

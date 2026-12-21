@@ -19,16 +19,16 @@ class BuildExt(build_ext):
         super().build_extensions()
 
 
-includes = [pybind_include(), GUDHI, "src/qfcore", "src/qfops", "src/qfnext"]
+includes = [pybind_include(), GUDHI, "src/qfcore"]
 macros = [("QF_PACKAGE_VERSION", '"' + package_version() + '"')]
 setup(
     cmdclass={"build_ext": BuildExt},
     ext_modules=[
         Extension("qfcore._native", ["src/qfcore/_native.cpp"], include_dirs=["src/qfcore"],
                   language="c++", extra_compile_args=compile_args()),
-        Extension("qfops._ops", ["src/qfops/_ops.cpp"], include_dirs=includes,
+        Extension("qfcore._ops", ["src/qfcore/_ops.cpp"], include_dirs=includes,
                   language="c++", extra_compile_args=compile_args(), define_macros=macros),
-        Extension("qfnext._native", ["src/qfnext/_native.cpp"], include_dirs=includes,
+        Extension("qfcore._editable", ["src/qfcore/_editable.cpp"], include_dirs=includes,
                   language="c++", extra_compile_args=compile_args(), define_macros=macros),
     ],
 )

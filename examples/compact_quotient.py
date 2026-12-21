@@ -1,6 +1,5 @@
 """Compact quotients, explicit comparison and a nongraded hollow cell."""
-from qfcore import FlagComplex
-from qfnext import EditableQF
+from qfcore import EditableQF, FlagComplex
 
 K = FlagComplex.from_graph(3, [(0, 1), (1, 2), (0, 2)], max_dim=2)
 # The path is flag but not full: its edge {0,2} is absent.

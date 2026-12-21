@@ -309,7 +309,7 @@ class QFTree:
 
         The selection must be closed under faces; close=True adds the closure
         first. Returns a new table; the old one is unchanged. The whole table is
-        rebuilt (for in-place local collapse use qfnext.EditableQF). Cell IDs may
+        rebuilt (for in-place local collapse use qfcore.EditableQF). Cell IDs may
         change; return_map=True returns (new_tree, QFMap).
         Additional facet compression is decoded during the rebuild; the
         returned tree uses the ordinary target layout.

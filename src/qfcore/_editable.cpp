@@ -94,7 +94,7 @@ struct SimplexStore {
     }
     std::size_t size() { return st.num_simplices(); }
 };
-PYBIND11_MODULE(_native, m) {
+PYBIND11_MODULE(_editable, m) {
     m.attr("version") = QF_PACKAGE_VERSION;
     m.attr("gudhi_version") = "3.13.0";
     m.attr("compiler") = __VERSION__;

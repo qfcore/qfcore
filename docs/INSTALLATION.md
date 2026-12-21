@@ -1,15 +1,33 @@
 # Installation
 
-## From PyPI
+## Installing 1.3.2
+
+Choose the installation command for your source. For a local wheel, replace
+the path with the matching file for your Python version and platform.
 
 ```bash
-python -m pip install qfcore
+python -m pip install "/path/to/qfcore-1.3.2-<python>-<abi>-<platform>.whl"
 ```
 
-The release workflow targets CPython 3.10–3.14 on Linux (x86_64 and aarch64,
-manylinux) and macOS (Intel and Apple Silicon). The local 1.3.0 kit supplies a
-tested CPython 3.13 macOS arm64 wheel; Linux and other macOS wheels are pending
-their respective builds. See [Unix release instructions](UNIX_RELEASE.md).
+Once the release is available on PyPI, you can use the version pin directly.
+
+```bash
+python -m pip install "qfcore==1.3.2"
+```
+
+Restart any running notebook kernel after upgrading. Check the active
+interpreter with this command.
+
+```bash
+python -c "from qfcore import __version__, EditableQF, QFTree, induced_homology_map; print(__version__)"
+```
+
+For projects using the retired top-level packages, follow the
+[import migration guide](API.md#upgrading-from-130).
+
+The release workflow targets CPython 3.10–3.15 on Linux (x86_64 and aarch64,
+manylinux) and macOS (Intel and Apple Silicon). See the
+[Unix release instructions](UNIX_RELEASE.md).
 Windows, musl Linux, free-threaded CPython
 and PyPy are not supported release targets; on Windows, use WSL2. On other
 platforms pip builds from the sdist, as described below.
@@ -27,7 +45,7 @@ Then, from a checkout:
 
 ```bash
 python -m pip install .              # regular install
-python -m pip install -e ".[test]"   # development install with pytest
+python -m pip install -e . "pytest>=7"   # development install with pytest
 python tools/check_installation.py   # optional sanity check
 ```
 

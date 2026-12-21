@@ -1,4 +1,4 @@
-"""Flag complexes and QF-trees. Storage and computation are in the C++17 extension.
+"""Flag complexes, QF-trees, editable cells, group actions and homology.
 
     K = FlagComplex.from_graph(4, [(0, 1), (1, 2), (2, 3), (0, 3)], max_dim=1)
     A = K.induced_subcomplex([0, 1])
@@ -14,7 +14,7 @@ from __future__ import annotations
 import operator
 import warnings
 from dataclasses import dataclass
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
 
@@ -825,7 +825,7 @@ class CompactLocalQuotient:
 
     def betti_numbers(self, homology_coeff_field: int = 2, *, quotient: bool = True) -> list[int]:
         _f2(homology_coeff_field)
-        from qfops import _ops  # lazy: qfops imports qfcore
+        from . import _ops
         counts, cols = self._columns(bool(quotient))
         chain = _ops.chain_from_columns([int(c) for c in counts], cols)
         betti = list(_ops.Homology(chain, 10_000_000).betti())
@@ -888,3 +888,94 @@ from .qftree import QFCell, QFFacet, QFMap, QFTree
 from .visualize import visualize_dag
 
 __all__.append("visualize_dag")
+
+
+# A topology-only import does not need the editable or algebra backends.
+# Static re-exports keep the same names discoverable to type checkers.
+if TYPE_CHECKING:
+    from .editable import (
+        EditableQF as EditableQF,
+        HomologyResult as HomologyResult,
+        CohomologyRing as CohomologyRing,
+        CellMap as CellMap,
+        glue_points as glue_points,
+        ZigzagSession as ZigzagSession,
+        map_zigzag as map_zigzag,
+    )
+    from .orbits import (
+        OrbitSpace as OrbitSpace,
+        orbit_space as orbit_space,
+    )
+    from .maps import (
+        HomologyMapResult as HomologyMapResult,
+        induced_homology_map as induced_homology_map,
+        freeze_matrices as freeze_matrices,
+    )
+    from .presentations import (
+        GroupPresentation as GroupPresentation,
+        free_reduce as free_reduce,
+        inverse as inverse,
+        cyclic_reduce as cyclic_reduce,
+        substitute as substitute,
+    )
+    from .controls import (
+        simplicial_complex as simplicial_complex,
+        triangulated_torus as triangulated_torus,
+        bouquet as bouquet,
+        presentation_space as presentation_space,
+        fan_subdivide_polygons as fan_subdivide_polygons,
+        triangle_chain_model_equal as triangle_chain_model_equal,
+        compare_polygon_cups as compare_polygon_cups,
+    )
+    from .homology import (
+        chain_complex as chain_complex,
+        betti_numbers as betti_numbers,
+        boundary_matrix as boundary_matrix,
+        signed_boundary as signed_boundary,
+    )
+
+_LAZY_EXPORTS = {
+    "EditableQF": "editable",
+    "HomologyResult": "editable",
+    "CohomologyRing": "editable",
+    "CellMap": "editable",
+    "glue_points": "editable",
+    "ZigzagSession": "editable",
+    "map_zigzag": "editable",
+    "OrbitSpace": "orbits",
+    "orbit_space": "orbits",
+    "HomologyMapResult": "maps",
+    "induced_homology_map": "maps",
+    "freeze_matrices": "maps",
+    "GroupPresentation": "presentations",
+    "free_reduce": "presentations",
+    "inverse": "presentations",
+    "cyclic_reduce": "presentations",
+    "substitute": "presentations",
+    "simplicial_complex": "controls",
+    "triangulated_torus": "controls",
+    "bouquet": "controls",
+    "presentation_space": "controls",
+    "fan_subdivide_polygons": "controls",
+    "triangle_chain_model_equal": "controls",
+    "compare_polygon_cups": "controls",
+    "chain_complex": "homology",
+    "betti_numbers": "homology",
+    "boundary_matrix": "homology",
+    "signed_boundary": "homology",
+}
+__all__.extend(_LAZY_EXPORTS)
+
+
+def __getattr__(name: str):
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+    value = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

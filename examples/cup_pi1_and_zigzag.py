@@ -12,7 +12,7 @@ from pathlib import Path
 import csv
 import shutil
 
-from qfnext import EditableQF, ZigzagSession
+from qfcore import EditableQF, ZigzagSession
 
 
 def model(commutator):

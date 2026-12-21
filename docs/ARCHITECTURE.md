@@ -1,14 +1,18 @@
 # Repository layout
 
-## Packages
+## Python package and native extensions
 
-The `qfcore` distribution installs three import packages:
+QFcore 1.3.2 installs one Python package, `qfcore`. The package exports
+the public classes and functions directly. The three native extensions
+implement distinct operations behind that API.
 
-| Package | Contents | Native extension |
+| Python modules | Main responsibilities | Native extension |
 | --- | --- | --- |
-| `qfcore` | `FlagComplex`, `QFTree`, `QFMap`, local quotients, `.qft` files, `visualize_dag` | `qfcore._native` |
-| `qfops` | F₂ chain algebra and induced homology maps for QF-trees | `qfops._ops` |
-| `qfnext` | `EditableQF`, `CellMap`, gluing, cup products, π₁ presentations, zigzag, orbit spaces, `.qfe` files | `qfnext._native` |
+| `qfcore`, `qfcore.qftree` | `FlagComplex`, `QFTree`, `QFMap`, local quotients and `.qft` files | `qfcore._native` |
+| `qfcore.maps` | F₂ chain algebra and induced homology maps for QF-trees | `qfcore._ops` |
+| `qfcore.editable`, `qfcore.orbits`, `qfcore.presentations` | `EditableQF`, `CellMap`, gluing, cup products, π₁ presentations, zigzag, orbit spaces and `.qfe` files | `qfcore._editable` |
+
+See the [API migration guide](API.md#upgrading-from-130) for the 1.3.0 import paths.
 
 The only runtime dependency is NumPy. The sdist contains the C++ sources and the
 GUDHI headers they include; the wheels contain the Python modules, the compiled
@@ -26,10 +30,6 @@ extensions and the license files.
   package with psutil, pandas and matplotlib blocked from import.
 - `ci/install_boost_headers.sh` installs a pinned Boost release for the wheel
   builds.
-- `reproducibility/` contains the standalone Skeleton-Blocker driver, manifest
-  runner, historical measurements and independent mathematical controls.
-- `tests_bench/` tests benchmark failure handling and resume. These tests and
-  the companion are Git repository materials, outside the core PyPI artifacts.
 - `tools/star_locality.py` and `tools/plot_star_locality.py` reproduce the
   closed-star experiment and its plot from a new run.
 

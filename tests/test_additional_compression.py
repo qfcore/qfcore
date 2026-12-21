@@ -8,9 +8,8 @@ import warnings
 import numpy as np
 import pytest
 
-from qfcore import FlagComplex, LocalQuotient, QFMap, QFTree, _native
-from qfcore.homology import signed_boundary
-from qfnext import EditableQF
+from qfcore import EditableQF, FlagComplex, LocalQuotient, QFMap, QFTree, _native
+from qfcore import signed_boundary
 
 
 def _triangle_paths(count=48):

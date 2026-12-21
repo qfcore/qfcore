@@ -15,9 +15,8 @@ from __future__ import annotations
 import itertools, random, tempfile
 from pathlib import Path
 import numpy as np
-from qfcore import FlagComplex, QFTree
-from qfnext import EditableQF
-from qfnext.controls import simplicial_complex
+from qfcore import EditableQF, FlagComplex, QFTree
+from qfcore import simplicial_complex
 
 
 # ---------------------------------------------------------------- F2 oracle

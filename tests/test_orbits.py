@@ -1,4 +1,4 @@
-"""Orbit spaces of simplicial group actions (qfnext.orbit_space).
+"""Orbit spaces of simplicial group actions (qfcore.orbit_space).
 
 Known spaces are checked through homology over several primes, fundamental-group
 presentations and cup squares.  Random invariant complexes are compared with an
@@ -13,7 +13,7 @@ import random
 
 import pytest
 
-from qfnext import orbit_space
+from qfcore import orbit_space
 
 
 # ------------------------------------------------------------------ helpers
@@ -304,7 +304,7 @@ def test_seven_vertex_torus():
 
 def test_not_all_equal_solver_against_brute_force():
     from itertools import product
-    from qfnext.orbits import _SearchLimit, _nae_clause, _solve_nae
+    from qfcore.orbits import _SearchLimit, _nae_clause, _solve_nae
     holds = lambda x, c: len({x[v] == p for v, p in c}) == 2
     rng = random.Random(3)
     outcomes = set()
